@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { rp } from '@photobooth/shared';
 import { currentTemplate, useBooth, useFlatPhotos } from '../store';
-import { Frame } from '../components/Frame';
+import { Frame, fitFrameH } from '../components/Frame';
+import { SCREEN_CONTENT_W } from '../stage';
 import { EmailLine } from '../components/EmailChange';
 import { Bubble, HaloRobot, Icon, Pic, QrCode, Steps } from '../components/basics';
 import { back, confirmPrint, finish, resetToWelcome } from '../flow';
@@ -19,10 +20,13 @@ function useFrameSlots() {
   return [...Array(t.photoCount)].map((_, i) => photos.find((p) => p.id === ids[i]) ?? flat[Math.min(flat.length - 1, i * step)]);
 }
 
-// Stage 1920 − padding 2×72 = 1776 px wide. A landscape frame sized by height
-// alone pushes the side column off-screen, so cap the frame's width too.
-const FINAL_FRAME_MAX_W = 1776 - 96 - 700; // gap + summary card
-const QR_FRAME_MAX_W = 1776 - 96 - 880; // gap + QR column (card 472 + gap 56 + button)
+// Frame on the left, a column on the right. The frame gets whatever width the
+// column leaves, so a landscape frame cannot push the column off-screen.
+const SIDE_GAP = 96;
+const FINAL_CARD_W = 700;
+const QR_COLUMN_W = 880; // QR card 472 + gap 56 + SELESAI button
+const FINAL_FRAME_MAX_W = SCREEN_CONTENT_W - SIDE_GAP - FINAL_CARD_W;
+const QR_FRAME_MAX_W = SCREEN_CONTENT_W - SIDE_GAP - QR_COLUMN_W;
 
 /** prototype V.final */
 export function Final() {
@@ -58,11 +62,11 @@ export function Final() {
         </button>
         <Steps cur={3} />
       </div>
-      <div className="row" style={{ alignItems: 'center', justifyContent: 'center', gap: 96, position: 'relative', zIndex: 2, paddingBottom: 30 }}>
+      <div className="row" style={{ alignItems: 'center', justifyContent: 'center', gap: SIDE_GAP, position: 'relative', zIndex: 2, paddingBottom: 30 }}>
         <div className="float" style={{ animationDuration: '8s' }}>
-          <Frame t={t} h={Math.min(760, FINAL_FRAME_MAX_W / t.aspectRatio)} mode={2} slots={slots} edits={Object.keys(edits).length ? edits : serverEdits} label={t.label || label} hiRes stickers={stickers} />
+          <Frame t={t} h={fitFrameH(t, 760, FINAL_FRAME_MAX_W)} mode={2} slots={slots} edits={Object.keys(edits).length ? edits : serverEdits} label={t.label || label} hiRes stickers={stickers} />
         </div>
-        <div className="card final-card" style={{ width: 700, padding: '44px 52px', display: 'flex', flexDirection: 'column', gap: 24 }}>
+        <div className="card final-card" style={{ width: FINAL_CARD_W, padding: '44px 52px', display: 'flex', flexDirection: 'column', gap: 24 }}>
           <div>
             <span className="free-eyebrow"><span>✦</span> CEK TERAKHIR <span>✦</span></span>
             <h1 style={{ margin: '10px 0 0', fontSize: 68 }}>Sudah <em>cantik?</em></h1>
@@ -157,10 +161,10 @@ export function Qr() {
   const preview = session.gallery?.preview;
   const [previewFailed, setPreviewFailed] = useState(false);
   const printProblem = session.print?.status === 'FAILED' || session.print?.status === 'RETRYING';
-  const frameH = Math.min(780, QR_FRAME_MAX_W / t.aspectRatio);
+  const frameH = fitFrameH(t, 780, QR_FRAME_MAX_W);
   return (
     <div className="scr en booth-theme" style={{ paddingBottom: 56 }}>
-      <div className="row" style={{ alignItems: 'center', justifyContent: 'center', gap: 96 }}>
+      <div className="row" style={{ alignItems: 'center', justifyContent: 'center', gap: SIDE_GAP }}>
         <div className="float" style={{ animationDuration: '8s' }}>
           {preview && !previewFailed ? (
             <img src={preview} alt="Hasil fotomu" draggable={false} onError={() => setPreviewFailed(true)} style={{ height: frameH, maxWidth: QR_FRAME_MAX_W, objectFit: 'contain', display: 'block', borderRadius: 24, boxShadow: 'var(--sh)' }} />

@@ -10,6 +10,14 @@ import { stickerArt, type Sticker } from '../stickers';
  *
  * mode 0: template preview · 1: live editor · 2: final (Ken Burns) · 3: pick · 4: QR (cycling)
  */
+/**
+ * Frame height that fits inside maxH × maxW. `Frame` is sized by height, so a
+ * landscape template capped by height alone can grow wider than its box.
+ */
+export function fitFrameH(t: PhotoTemplate, maxH: number, maxW: number): number {
+  return Math.min(maxH, maxW / t.aspectRatio);
+}
+
 export interface FrameProps {
   t: PhotoTemplate;
   h: number;

@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { computeFrameLayout, type PhotoTemplate } from '@photobooth/shared';
 import { currentTemplate, slotRatio, useBooth, useFlatPhotos } from '../store';
 import { fitGrid } from '../fitGrid';
-import { Frame } from '../components/Frame';
+import { Frame, fitFrameH } from '../components/Frame';
 import { Icon, Pic, Steps } from '../components/basics';
 import { autoPick, back, chooseTemplate, clearPicks, confirmPicks, confirmTemplate, togglePick } from '../flow';
 import { voice } from '../voice';
@@ -55,7 +55,7 @@ export function Tpl() {
   const card = { padding: CARD_PAD, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, cursor: 'pointer', width: frameW + CARD_CHROME_W } as const;
   const preview = (t: PhotoTemplate) => (
     <div style={{ height: g.frameH, width: frameW, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-      <Frame t={t} h={Math.min(g.frameH, frameW / t.aspectRatio)} mode={0} slots={sample(t)} label={t.label || label} />
+      <Frame t={t} h={fitFrameH(t, g.frameH, frameW)} mode={0} slots={sample(t)} label={t.label || label} />
     </div>
   );
   // Scroll only the grid box. scrollIntoView would also scroll the #st stage and shift the whole screen.
@@ -227,7 +227,7 @@ export function Pick() {
           </div>
         </div>
         <div ref={side} style={{ width: frameW || 520, flex: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: 0 }}>
-          {frameH > 0 && <Frame t={t} h={Math.min(frameH, 620 / t.aspectRatio)} mode={3} slots={slots} label={t.label || label} />}
+          {frameH > 0 && <Frame t={t} h={fitFrameH(t, frameH, 620)} mode={3} slots={slots} label={t.label || label} />}
         </div>
       </div>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 22 }}>
