@@ -19,6 +19,11 @@ function useFrameSlots() {
   return [...Array(t.photoCount)].map((_, i) => photos.find((p) => p.id === ids[i]) ?? flat[Math.min(flat.length - 1, i * step)]);
 }
 
+// Stage 1920 − padding 2×72 = 1776 px wide. A landscape frame sized by height
+// alone pushes the side column off-screen, so cap the frame's width too.
+const FINAL_FRAME_MAX_W = 1776 - 96 - 700; // gap + summary card
+const QR_FRAME_MAX_W = 1776 - 96 - 880; // gap + QR column (card 472 + gap 56 + button)
+
 /** prototype V.final */
 export function Final() {
   const t = useBooth(currentTemplate);
@@ -55,7 +60,7 @@ export function Final() {
       </div>
       <div className="row" style={{ alignItems: 'center', justifyContent: 'center', gap: 96, position: 'relative', zIndex: 2, paddingBottom: 30 }}>
         <div className="float" style={{ animationDuration: '8s' }}>
-          <Frame t={t} h={760} mode={2} slots={slots} edits={Object.keys(edits).length ? edits : serverEdits} label={t.label || label} hiRes stickers={stickers} />
+          <Frame t={t} h={Math.min(760, FINAL_FRAME_MAX_W / t.aspectRatio)} mode={2} slots={slots} edits={Object.keys(edits).length ? edits : serverEdits} label={t.label || label} hiRes stickers={stickers} />
         </div>
         <div className="card final-card" style={{ width: 700, padding: '44px 52px', display: 'flex', flexDirection: 'column', gap: 24 }}>
           <div>
@@ -152,17 +157,18 @@ export function Qr() {
   const preview = session.gallery?.preview;
   const [previewFailed, setPreviewFailed] = useState(false);
   const printProblem = session.print?.status === 'FAILED' || session.print?.status === 'RETRYING';
+  const frameH = Math.min(780, QR_FRAME_MAX_W / t.aspectRatio);
   return (
     <div className="scr en booth-theme" style={{ paddingBottom: 56 }}>
       <div className="row" style={{ alignItems: 'center', justifyContent: 'center', gap: 96 }}>
         <div className="float" style={{ animationDuration: '8s' }}>
           {preview && !previewFailed ? (
-            <img src={preview} alt="Hasil fotomu" draggable={false} onError={() => setPreviewFailed(true)} style={{ height: 780, display: 'block', borderRadius: 24, boxShadow: 'var(--sh)' }} />
+            <img src={preview} alt="Hasil fotomu" draggable={false} onError={() => setPreviewFailed(true)} style={{ height: frameH, maxWidth: QR_FRAME_MAX_W, objectFit: 'contain', display: 'block', borderRadius: 24, boxShadow: 'var(--sh)' }} />
           ) : (
-            <Frame t={t} h={780} mode={4} slots={slots} edits={edits} cycle={flat} label={t.label || label} hiRes stickers={stickers} />
+            <Frame t={t} h={frameH} mode={4} slots={slots} edits={edits} cycle={flat} label={t.label || label} hiRes stickers={stickers} />
           )}
         </div>
-        <div style={{ flex: 1, maxWidth: 1000, display: 'flex', flexDirection: 'column', gap: 30 }}>
+        <div style={{ flex: 1, minWidth: 0, maxWidth: 1000, display: 'flex', flexDirection: 'column', gap: 30 }}>
           <div>
             <span className="free-eyebrow"><span>✦</span> TINGGAL SCAN <span>✦</span></span>
             <h2 style={{ marginTop: 10 }}>Foto digitalmu sudah <em>siap</em></h2>
