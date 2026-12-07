@@ -8,6 +8,7 @@ import { Icon, Pic, Steps } from '../components/basics';
 import { addSticker, back, editDone, editOf, editOp, removeSticker, selectSlot, setEdit, updateSticker } from '../flow';
 import { STICKERS, type Sticker } from '../stickers';
 import type { IconName } from '@photobooth/ui';
+import { STAGE_W } from '../stage';
 
 const FRAME_H = 640;
 const clampS = (s: number) => Math.max(0.08, Math.min(0.7, s));
@@ -43,7 +44,7 @@ export function Edit() {
 
   const stageScale = () => {
     const st = document.getElementById('st');
-    return st ? st.getBoundingClientRect().width / 1920 : 1;
+    return st ? st.getBoundingClientRect().width / STAGE_W : 1;
   };
 
   const snap = (i: number) => {

@@ -18,6 +18,7 @@ import { Robot } from './components/basics';
 import { hush, printDoneCue, voice, voiceOnScreen } from './voice';
 import { api } from './api/client';
 import { timeoutWarningText } from './timeout-notification';
+import { STAGE_H, STAGE_W } from './stage';
 
 const SCREEN_VOICE: Partial<Record<BoothScreen | 'maintenance', string[]>> = {
   maintenance: ['welcome_maint'],
@@ -114,7 +115,7 @@ function useScreenVoice(screen: BoothScreen | 'maintenance') {
 
 /** prototype fit2(): scale the 1920×1080 stage to the viewport (letterboxed). */
 function useStageScale() {
-  const calc = () => Math.min(window.innerWidth / 1920, window.innerHeight / 1080);
+  const calc = () => Math.min(window.innerWidth / STAGE_W, window.innerHeight / STAGE_H);
   const [k, setK] = useState(calc);
   useEffect(() => {
     const on = () => setK(calc());
