@@ -16,11 +16,39 @@ interface Frame {
   used_count: number;
   used_today: number;
   last_used: string;
+  theme: Tema;
+}
+
+/** Tema frame (GLOSSARY.md). is_active = status Temanya, bukan status frame. */
+interface Tema {
+  id: number;
+  name: string;
+  is_active: boolean;
+}
+
+/** Daftar frame admin juga membawa semua Tema, untuk filter dan form. */
+type FramePage = Page<Frame> & { themes: Tema[] };
+
+/** Frame aktif di Tema nonaktif tidak tampil di booth; ditandai redup. */
+function frameStatus(fr: Frame) {
+  if (fr.status === 'active' && !fr.theme.is_active) {
+    return (
+      <span className="chip mu" title={`Tema "${fr.theme.name}" nonaktif, jadi frame ini tidak tampil di booth`}>
+        Aktif · Tema nonaktif
+      </span>
+    );
+  }
+  return statusChip(fr.status);
 }
 
 export function Frames() {
-  const [f, setF] = useState({ search: '', status: '', category: '', page: 1 });
-  const [list, reloadList, err] = usePoll<Page<Frame>>(() => get(`/api/admin/frames?${qs({ ...f, limit: 24 })}`), 0, [JSON.stringify(f)]);
+  const [f, setF] = useState({ search: '', status: '', category: '', theme: '', sortBy: '', page: 1 });
+  const [list, reloadList, err] = usePoll<FramePage>(
+    () => get(`/api/admin/frames?${qs({ ...f, sortOrder: f.sortBy ? 'asc' : '', limit: 24 })}`),
+    0,
+    [JSON.stringify(f)],
+  );
+  const themes = list?.themes ?? [];
   const [stats, reloadStats] = usePoll<{ total: number; active: number; inactive: number; usedToday: number }>(() => get('/api/admin/frames/stats'));
   const [edit, setEdit] = useState<Frame | 'new' | null>(null);
   const { busy, run } = useAction();
@@ -59,11 +87,32 @@ export function Frames() {
             </select>
           </label>
           <label className="f">
+            Tema
+            <select value={f.theme} onChange={(e) => set({ theme: e.target.value })}>
+              <option value="">Semua</option>
+              {themes.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                  {t.is_active ? '' : ' (nonaktif)'}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="f">
             Status
             <select value={f.status} onChange={(e) => set({ status: e.target.value })}>
               <option value="">Semua</option>
               <option value="active">Aktif</option>
               <option value="inactive">Nonaktif</option>
+            </select>
+          </label>
+          <label className="f">
+            Urutkan
+            <select value={f.sortBy} onChange={(e) => set({ sortBy: e.target.value })}>
+              <option value="">Bawaan</option>
+              <option value="name">Nama</option>
+              <option value="category">Kategori</option>
+              <option value="theme">Tema</option>
             </select>
           </label>
           <button className="btn pr" onClick={() => setEdit('new')}>
@@ -80,6 +129,7 @@ export function Frames() {
                 <th />
                 <th>Nama</th>
                 <th>Kategori</th>
+                <th>Tema</th>
                 <th>Slot</th>
                 <th>Dipakai</th>
                 <th>Terakhir</th>
@@ -96,12 +146,16 @@ export function Frames() {
                     <div className="small mu">{fr.id}</div>
                   </td>
                   <td>{fr.category}</td>
+                  <td className={fr.theme.is_active ? undefined : 'mu'}>
+                    {fr.theme.name}
+                    {fr.theme.is_active ? null : <div className="small">nonaktif</div>}
+                  </td>
                   <td>{fr.photo_slots}</td>
                   <td>
                     {fr.used_count} <span className="small mu">({fr.used_today} hari ini)</span>
                   </td>
                   <td className="small">{fr.last_used ? dt(fr.last_used) : '—'}</td>
-                  <td>{statusChip(fr.status)}</td>
+                  <td>{frameStatus(fr)}</td>
                   <td>
                     <div className="btns">
                       <button className="btn" onClick={() => setEdit(fr)}>
@@ -119,7 +173,7 @@ export function Frames() {
         </div>
         <Pager meta={list?.meta} onPage={(page) => setF((o) => ({ ...o, page }))} />
       </div>
-      {edit ? <FrameForm fr={edit === 'new' ? null : edit} onClose={() => setEdit(null)} onSaved={reload} /> : null}
+      {edit ? <FrameForm fr={edit === 'new' ? null : edit} themes={themes} onClose={() => setEdit(null)} onSaved={reload} /> : null}
     </div>
   );
 }
@@ -136,9 +190,21 @@ function categoryForSlots(slotsJSON: string): string | undefined {
   }
 }
 
-function FrameForm({ fr, onClose, onSaved }: { fr: Frame | null; onClose: () => void; onSaved: () => Promise<unknown> }) {
+function FrameForm({
+  fr,
+  themes,
+  onClose,
+  onSaved,
+}: {
+  fr: Frame | null;
+  themes: Tema[];
+  onClose: () => void;
+  onSaved: () => Promise<unknown>;
+}) {
   const [v, setV] = useState({
     name: fr?.name ?? '',
+    // Tema wajib dipilih dari Tema yang sudah ada; Tema dibuat di halaman Tema.
+    theme_id: fr ? String(fr.theme.id) : '',
     category: fr?.category ?? 'Personal',
     description: fr?.description ?? '',
     status: fr?.status ?? 'active',
@@ -190,6 +256,21 @@ function FrameForm({ fr, onClose, onSaved }: { fr: Frame | null; onClose: () => 
             <input value={v.name} onChange={(e) => set({ name: e.target.value })} required />
           </label>
           <label className="f">
+            Tema
+            <select value={v.theme_id} onChange={(e) => set({ theme_id: e.target.value })} required>
+              <option value="" disabled>
+                Pilih Tema…
+              </option>
+              {themes.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                  {t.is_active ? '' : ' (nonaktif)'}
+                </option>
+              ))}
+            </select>
+            {themes.length === 0 ? <span className="small mu">Belum ada Tema. Buat Tema dulu di halaman Tema.</span> : null}
+          </label>
+          <label className="f">
             Kategori
             <select
               value={v.category}
@@ -233,7 +314,7 @@ function FrameForm({ fr, onClose, onSaved }: { fr: Frame | null; onClose: () => 
           {slotsOk ? null : <span className="chip err">JSON slot tidak valid</span>}
         </label>
         <div className="btns">
-          <button className="btn pr" disabled={!v.name.trim() || !slotsOk || saving}>
+          <button className="btn pr" disabled={!v.name.trim() || !v.theme_id || !slotsOk || saving}>
             {saving ? 'Menyimpan…' : 'Simpan'}
           </button>
           <button type="button" className="btn" onClick={onClose}>

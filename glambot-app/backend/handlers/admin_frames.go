@@ -3,6 +3,7 @@ package handlers
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -34,6 +35,16 @@ type frameResponse struct {
 	DateCreated  string          `json:"date_created"`
 	LastModified string          `json:"last_modified"`
 	LastUsed     string          `json:"last_used"`
+	Theme        frameTema       `json:"theme"`
+}
+
+// frameTema adalah Tema sebuah frame seperti yang dilihat admin. IsActive di
+// sini status Temanya, bukan status frame: frame aktif dengan Tema nonaktif
+// tidak tampil di booth.
+type frameTema struct {
+	ID       int64  `json:"id"`
+	Name     string `json:"name"`
+	IsActive bool   `json:"is_active"`
 }
 
 // ensureSlotIDs memberi id unik & stabil (berbasis posisi) ke tiap slot —
@@ -68,11 +79,13 @@ const frameSelectCols = `f.id, f.frame_code, f.name, f.category, f.description,
 	f.slots, f.is_active, f.file_size, f.created_at, f.updated_at,
 	COALESCE(agg.used_count, 0) AS used_count,
 	COALESCE(agg.used_today, 0) AS used_today,
-	agg.last_used AS last_used`
+	agg.last_used AS last_used,
+	ft.id, ft.name, ft.is_active`
 
 // frameFromJoin: agregat pemakaian dihitung SEKALI via LEFT JOIN (bukan 3
 // subquery correlated per baris) — jauh lebih murah saat tabel sessions besar.
 const frameFromJoin = `FROM frames f
+	JOIN themes ft ON ft.id = f.theme_id
 	LEFT JOIN (
 		SELECT frame_id,
 			COUNT(*) AS used_count,
@@ -91,14 +104,17 @@ func scanFrame(s interface{ Scan(...any) error }) (frameResponse, error) {
 		created    time.Time
 		modified   time.Time
 		lastUsed   sql.NullTime
+		temaActive int
 	)
 	err := s.Scan(&f.ID, &f.FrameCode, &f.Name, &f.Category, &f.Description,
 		&f.FilePath, &f.ThumbURL, &f.PhotoSlots, &f.CanvasWidth, &f.CanvasHeight,
 		&slotsBytes, &isActive, &f.FileSize, &created, &modified,
-		&f.UsedCount, &f.UsedToday, &lastUsed)
+		&f.UsedCount, &f.UsedToday, &lastUsed,
+		&f.Theme.ID, &f.Theme.Name, &temaActive)
 	if err != nil {
 		return f, err
 	}
+	f.Theme.IsActive = temaActive == 1
 	if len(slotsBytes) > 0 {
 		f.Slots = slotsBytes
 	} else {
@@ -146,6 +162,10 @@ func AdminListFrames(w http.ResponseWriter, r *http.Request) {
 		where = append(where, "f.category = ?")
 		args = append(args, cat)
 	}
+	if tema := queryParam(r, "theme"); tema != "" {
+		where = append(where, "f.theme_id::text = ?")
+		args = append(args, tema)
+	}
 	whereSQL := strings.Join(where, " AND ")
 
 	orderBy := "f.sort_order ASC, " + frameNameOrder("f.", "ASC")
@@ -154,6 +174,8 @@ func AdminListFrames(w http.ResponseWriter, r *http.Request) {
 		orderBy = frameNameOrder("f.", sortDir(r))
 	case "category":
 		orderBy = "f.category " + sortDir(r)
+	case "theme":
+		orderBy = "lower(ft.name) " + sortDir(r) + ", " + frameNameOrder("f.", "ASC")
 	case "usedCount":
 		orderBy = "used_count " + sortDir(r)
 	case "lastUsed":
@@ -187,7 +209,39 @@ func AdminListFrames(w http.ResponseWriter, r *http.Request) {
 		list = append(list, f)
 	}
 
-	respondJSON(w, http.StatusOK, adminListResponse{Data: list, Meta: buildMeta(total, page, limit)})
+	temas, err := listFrameTemas()
+	if err != nil {
+		respondInternal(w, "list frame temas", err)
+		return
+	}
+
+	// Themes: semua Tema yang ada, untuk pilihan filter dan isian Tema di form
+	// frame. Tema dibuat dan dikelola di halaman Tema, bukan di sini.
+	respondJSON(w, http.StatusOK, struct {
+		adminListResponse
+		Themes []frameTema `json:"themes"`
+	}{adminListResponse{Data: list, Meta: buildMeta(total, page, limit)}, temas})
+}
+
+func listFrameTemas() ([]frameTema, error) {
+	rows, err := database.DB.Query(`SELECT id, name, is_active FROM themes ORDER BY lower(name), id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	temas := make([]frameTema, 0)
+	for rows.Next() {
+		var (
+			t      frameTema
+			active int
+		)
+		if err := rows.Scan(&t.ID, &t.Name, &active); err != nil {
+			return nil, err
+		}
+		t.IsActive = active == 1
+		temas = append(temas, t)
+	}
+	return temas, rows.Err()
 }
 
 // GET /api/admin/frames/stats
@@ -277,6 +331,10 @@ func AdminCreateFrame(w http.ResponseWriter, r *http.Request) {
 	normSlots, slotCount := ensureSlotIDs([]byte(slotsJSON))
 	slotsJSON = string(normSlots)
 	photoSlots = slotCount
+	temaID, ok := frameTemaFromForm(w, r)
+	if !ok {
+		return
+	}
 
 	id := "frame-" + uuid.NewString()[:8]
 	filePath, thumbURL, fileSize := "", "", ""
@@ -289,14 +347,12 @@ func AdminCreateFrame(w http.ResponseWriter, r *http.Request) {
 		filePath, thumbURL, fileSize = path, path, humanSize(size)
 	}
 
-	// Sementara form upload belum memilih Tema (tiket 04 mewajibkannya), frame
-	// baru masuk Tema yang pertama dibuat ("Umum" saat fitur Tema dirilis).
 	_, err := database.DB.Exec(
 		`INSERT INTO frames (id, name, file_path, thumb_url, photo_slots, canvas_width,
 			canvas_height, slots, is_active, frame_code, category, description, file_size, theme_id)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, (SELECT MIN(id) FROM themes))`,
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?)`,
 		id, name, filePath, thumbURL, photoSlots, canvasW, canvasH, slotsJSON,
-		boolToInt(status != "inactive"), id, category, r.FormValue("description"), fileSize,
+		boolToInt(status != "inactive"), id, category, r.FormValue("description"), fileSize, temaID,
 	)
 	if err != nil {
 		respondInternal(w, "create frame", err)
@@ -304,6 +360,30 @@ func AdminCreateFrame(w http.ResponseWriter, r *http.Request) {
 	}
 
 	loadFrameByID(w, id)
+}
+
+// frameTemaFromForm membaca theme_id dari form frame: wajib, dan harus Tema
+// yang sudah ada (ADR 0002). Tema tidak dibuat dari form frame; Tema dibuat di
+// halaman Tema. Kalau tidak valid, respons 400 sudah dikirim dan ok = false.
+func frameTemaFromForm(w http.ResponseWriter, r *http.Request) (id int64, ok bool) {
+	raw := strings.TrimSpace(r.FormValue("theme_id"))
+	if raw == "" {
+		respondError(w, http.StatusBadRequest, "Tema wajib dipilih")
+		return 0, false
+	}
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err == nil {
+		err = database.DB.QueryRow(`SELECT id FROM themes WHERE id = ?`, id).Scan(&id)
+	}
+	if err == sql.ErrNoRows || errors.Is(err, strconv.ErrSyntax) || errors.Is(err, strconv.ErrRange) {
+		respondError(w, http.StatusBadRequest, "Tema tidak dikenal")
+		return 0, false
+	}
+	if err != nil {
+		respondInternal(w, "check frame tema", err)
+		return 0, false
+	}
+	return id, true
 }
 
 // PATCH /api/admin/frames/{id}  (multipart/form-data, partial)
@@ -324,6 +404,14 @@ func AdminUpdateFrame(w http.ResponseWriter, r *http.Request) {
 		args = append(args, val)
 	}
 
+	// Tema dicek lebih dulu supaya Tema yang ditolak tidak menyisakan perubahan lain.
+	if _, ok := r.MultipartForm.Value["theme_id"]; ok {
+		temaID, ok := frameTemaFromForm(w, r)
+		if !ok {
+			return
+		}
+		addSet("theme_id = ?", temaID)
+	}
 	if v := r.FormValue("name"); v != "" {
 		addSet("name = ?", v)
 	}

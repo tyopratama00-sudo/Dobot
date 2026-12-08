@@ -7,9 +7,6 @@ import (
 	"reflect"
 	"strconv"
 	"testing"
-
-	"photobooth/config"
-	"photobooth/database"
 )
 
 // Dua Tema: "Umum" aktif dan "Natal" nonaktif, masing-masing dengan satu frame
@@ -149,31 +146,5 @@ func TestActiveFrameCountsFollowBoothRule(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("kpi frames tidak ada: %s", w.Body)
-	}
-}
-
-// Sampai form upload memilih Tema (tiket 04), upload tanpa Tema tetap berhasil
-// dan frame-nya masuk Tema yang pertama dibuat.
-func TestUploadFrameWithoutTemaStillWorks(t *testing.T) {
-	isolatedDB(t)
-	config.App.StoragePath = t.TempDir()
-
-	w := httptest.NewRecorder()
-	AdminCreateFrame(w, multipartRequest(t, map[string]string{"name": "Baru", "slots": "[]"}, "file", "f.png", []byte("png")))
-	if w.Code != http.StatusOK {
-		t.Fatalf("status %d: %s", w.Code, w.Body)
-	}
-	var res struct {
-		ID string `json:"id"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
-		t.Fatal(err)
-	}
-	var tema string
-	if err := database.DB.QueryRow(`SELECT t.name FROM frames f JOIN themes t ON t.id = f.theme_id WHERE f.id = ?`, res.ID).Scan(&tema); err != nil {
-		t.Fatal(err)
-	}
-	if tema != "Umum" {
-		t.Errorf("tema = %q, mau Umum", tema)
 	}
 }
