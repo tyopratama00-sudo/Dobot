@@ -175,6 +175,12 @@ func Setup(storagePath string) http.Handler {
 				r.Put("/frames/{id}", handlers.AdminUpdateFrame)
 				r.Delete("/frames/{id}", handlers.AdminDeleteFrame)
 
+				// Tema frame (kelompok frame yang dinyalakan bersama)
+				r.Get("/themes", handlers.AdminListThemes)
+				r.Post("/themes", handlers.AdminCreateTheme)
+				r.Patch("/themes/{id}", handlers.AdminUpdateTheme)
+				r.Delete("/themes/{id}", handlers.AdminDeleteTheme)
+
 				// Vouchers ({id} = code)
 				r.Get("/vouchers", handlers.AdminListVouchers)
 				r.Post("/vouchers", handlers.AdminCreateVoucher)
