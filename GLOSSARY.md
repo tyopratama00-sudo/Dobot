@@ -27,3 +27,11 @@ _Avoid_: Notifikasi, newsletter, email promo
 **Halaman Hasil**:
 Halaman tempat pelanggan melihat dan mengunduh strip, GIF, dan foto sesinya; satu per sesi, dituju oleh QR di booth, Email Foto, dan pesan WhatsApp.
 _Avoid_: Folder Drive, link Drive, link download, halaman download
+
+**Tema**:
+Kelompok frame yang dikelola dan dinyalakan bersama oleh admin, misalnya Natal atau Valentine. Setiap frame masuk tepat satu Tema, dan frame hanya tampil di booth kalau frame itu dan Temanya sama-sama aktif. Pelanggan tidak melihat Tema.
+_Avoid_: Kategori, koleksi, musim
+
+**Kategori**:
+Sifat sebuah frame menurut ukuran slotnya: **Personal** untuk frame dengan banyak slot kecil, sehingga foto ikut terpotong saat masuk ke slot, dan **Group** untuk frame dengan sedikit slot besar, sehingga foto masuk utuh. Kategori melekat di frame, terlepas dari Temanya.
+_Avoid_: Tema, tipe frame, jenis frame
