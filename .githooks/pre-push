@@ -1,0 +1,3 @@
+#!/bin/sh
+# Aktifkan sekali per clone: git config core.hooksPath .githooks
+exec "$(git rev-parse --show-toplevel)/glambot-app/scripts/check.sh"

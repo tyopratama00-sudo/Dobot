@@ -1203,6 +1203,16 @@ scripts/test.sh ./handlers -run Tema   # argumen diteruskan ke go test
 
 `scripts/test.sh` menurunkan `TEST_DATABASE_URL` dari `DATABASE_URL` di `backend/.env` dengan nama database diganti `photobooth_test`, kecuali `TEST_DATABASE_URL` sudah diset. Di Windows, jalankan dari Git Bash.
 
+## Pemeriksaan otomatis
+
+`scripts/check.sh` menjalankan gofmt, `go build` + `go vet`, tes Go di `photobooth_test`, Prisma generate + typecheck frontend, dan tes unit frontend. Semua langkah dijalankan, lalu yang gagal dirangkum di akhir. `--fast` melewati tes Go.
+
+Git hook di `.githooks/` menjalankannya otomatis: `pre-commit` memakai `--fast` (±30 detik), `pre-push` menjalankan versi lengkap (±70 detik). Aktifkan sekali per clone:
+
+```bash
+git config core.hooksPath .githooks
+```
+
 ---
 
 ## Testing dengan curl

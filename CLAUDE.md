@@ -1,8 +1,8 @@
 # CLAUDE.md
 
-## Backend tests
+## Checks
 
-Run Go tests with `glambot-app/backend/scripts/test.sh [pkg] [go test flags]`: it points them at `photobooth_test`. New DB tests use `isolatedDB(t)` (handlers) or `freshDB` (database).
+`glambot-app/scripts/check.sh` runs every check (gofmt, go vet, Go tests, typecheck, frontend unit tests); run it before reporting work done. Single Go packages: `glambot-app/backend/scripts/test.sh [pkg] [go test flags]`, which points them at `photobooth_test`. New DB tests use `isolatedDB(t)` (handlers) or `freshDB` (database).
 
 ## Agent skills
 
