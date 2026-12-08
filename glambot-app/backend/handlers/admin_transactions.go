@@ -88,13 +88,13 @@ const txSelect = `t.id, t.session_id, t.midtrans_order_id, t.amount, t.status,
 
 func scanTransaction(s interface{ Scan(...any) error }) (transactionResponse, error) {
 	var (
-		t          transactionResponse
-		dbStatus   string
-		paidAt     sql.NullTime
-		createdAt  time.Time
-		pkgID      sql.NullInt64
-		pkgCode    sql.NullString
-		pkgName    sql.NullString
+		t           transactionResponse
+		dbStatus    string
+		paidAt      sql.NullTime
+		createdAt   time.Time
+		pkgID       sql.NullInt64
+		pkgCode     sql.NullString
+		pkgName     sql.NullString
 		frameID     sql.NullString
 		frameName   sql.NullString
 		frameCat    sql.NullString

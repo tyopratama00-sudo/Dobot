@@ -234,7 +234,7 @@ const palLUTBits = 6
 const palLUTSide = 1 << palLUTBits
 
 var (
-	palLUT     []uint8   // kubus RGB → index palet
+	palLUT     []uint8    // kubus RGB → index palet
 	palRGB     [][3]int32 // index palet → komponen RGB (hindari type assert per pixel)
 	palLUTOnce sync.Once
 )

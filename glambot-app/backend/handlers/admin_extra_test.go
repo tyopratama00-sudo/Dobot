@@ -57,7 +57,7 @@ func TestSessionDisplayDefaultsMatchBooth(t *testing.T) {
 // menyentuh grup lain.
 func TestSessionDisplaySettingsRoundTrip(t *testing.T) {
 	isolatedDB(t)
-	call :=func(method, url, body string) (int, timerConfig) {
+	call := func(method, url, body string) (int, timerConfig) {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(method, url, strings.NewReader(body))
 		if method == http.MethodPatch {

@@ -31,9 +31,9 @@ var (
 )
 
 type burstState struct {
-	mu       sync.Mutex
-	pending  string // path absolut ke folder pending
-	active   bool
+	mu      sync.Mutex
+	pending string // path absolut ke folder pending
+	active  bool
 }
 
 func getBurstState(sessionID string) *burstState {

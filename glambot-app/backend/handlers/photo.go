@@ -193,8 +193,8 @@ func GetFrames(w http.ResponseWriter, r *http.Request) {
 	rows, err := database.DB.Query(`
 		SELECT id, name, COALESCE(category, ''), file_path, thumb_url, photo_slots, canvas_width, canvas_height, slots
 		FROM frames f
-		WHERE `+boothVisibleFrame+`
-		ORDER BY f.sort_order ASC, `+frameNameOrder("f.", "ASC"))
+		WHERE ` + boothVisibleFrame + `
+		ORDER BY f.sort_order ASC, ` + frameNameOrder("f.", "ASC"))
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "Failed to load frames")
 		return
@@ -449,13 +449,13 @@ func ComposeFrame(w http.ResponseWriter, r *http.Request) {
 	})
 
 	respondJSON(w, http.StatusOK, models.SuccessResponse(map[string]interface{}{
-		"result_id":     resultID,
-		"download_url":  fmt.Sprintf("/api/photo/download/%s", resultID),
-		"preview_url":   fmt.Sprintf("/storage/%s", framedRelPath),
-		"gif_url":       fmt.Sprintf("/api/photo/session/%s/gif", sessionID),
-		"gif_live_url":  fmt.Sprintf("/api/photo/session/%s/gif-live", sessionID),
-		"status":        "composed",
-		"message":       "Strip foto berhasil disimpan",
+		"result_id":    resultID,
+		"download_url": fmt.Sprintf("/api/photo/download/%s", resultID),
+		"preview_url":  fmt.Sprintf("/storage/%s", framedRelPath),
+		"gif_url":      fmt.Sprintf("/api/photo/session/%s/gif", sessionID),
+		"gif_live_url": fmt.Sprintf("/api/photo/session/%s/gif-live", sessionID),
+		"status":       "composed",
+		"message":      "Strip foto berhasil disimpan",
 	}))
 }
 

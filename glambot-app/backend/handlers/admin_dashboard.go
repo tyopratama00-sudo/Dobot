@@ -102,7 +102,7 @@ func buildKpis() []kpiCard {
 
 	// Frame aktif
 	var framesActive float64
-	_ = database.DB.QueryRow(`SELECT COUNT(*) FROM frames f WHERE `+boothVisibleFrame).Scan(&framesActive)
+	_ = database.DB.QueryRow(`SELECT COUNT(*) FROM frames f WHERE ` + boothVisibleFrame).Scan(&framesActive)
 
 	revenueTrend := dailyTrend(`SELECT paid_at::date AS d, COALESCE(SUM(amount),0)
 		FROM transactions
@@ -203,12 +203,12 @@ func buildRecentOrders() []recentOrder {
 	orders := make([]recentOrder, 0, 5)
 	for rows.Next() {
 		var (
-			o           recentOrder
-			pkgName     string
-			txStatus    string
-			sessStatus  string
-			expiresAt   sql.NullTime
-			createdAt   time.Time
+			o          recentOrder
+			pkgName    string
+			txStatus   string
+			sessStatus string
+			expiresAt  sql.NullTime
+			createdAt  time.Time
 		)
 		if err := rows.Scan(&o.ID, &pkgName, &o.Amount, &txStatus, &sessStatus, &expiresAt, &createdAt); err != nil {
 			continue
