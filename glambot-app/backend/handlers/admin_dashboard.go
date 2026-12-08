@@ -102,7 +102,7 @@ func buildKpis() []kpiCard {
 
 	// Frame aktif
 	var framesActive float64
-	_ = database.DB.QueryRow(`SELECT COUNT(*) FROM frames WHERE is_active = 1`).Scan(&framesActive)
+	_ = database.DB.QueryRow(`SELECT COUNT(*) FROM frames f WHERE `+boothVisibleFrame).Scan(&framesActive)
 
 	revenueTrend := dailyTrend(`SELECT paid_at::date AS d, COALESCE(SUM(amount),0)
 		FROM transactions

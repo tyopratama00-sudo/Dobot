@@ -25,7 +25,8 @@ func seedFramesForOrder(t *testing.T) {
 		{"frame-e5", "Group 1"},
 	} {
 		if _, err := database.DB.Exec(
-			`INSERT INTO frames (id, name, file_path, thumb_url, photo_slots) VALUES (?, ?, '', '', 2)`,
+			`INSERT INTO frames (id, name, file_path, thumb_url, photo_slots, theme_id)
+			 VALUES (?, ?, '', '', 2, (SELECT id FROM themes WHERE name = 'Umum'))`,
 			f[0], f[1],
 		); err != nil {
 			t.Fatal(err)

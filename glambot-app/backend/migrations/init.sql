@@ -35,6 +35,19 @@ CREATE TABLE IF NOT EXISTS packages (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- Tema: kelompok frame yang dinyalakan bersama (lihat GLOSSARY.md). Frame tampil
+-- di booth hanya kalau frame itu dan Temanya aktif. Nama unik tanpa membedakan
+-- huruf besar-kecil (index di bawah).
+CREATE TABLE IF NOT EXISTS themes (
+  id BIGSERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  is_active INTEGER NOT NULL DEFAULT 0 CHECK (is_active IN (0, 1)),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uniq_themes_name_lower ON themes (lower(name));
+
 CREATE TABLE IF NOT EXISTS frames (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -47,8 +60,16 @@ CREATE TABLE IF NOT EXISTS frames (
   is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
   sort_order INTEGER NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  -- Setiap frame masuk tepat satu Tema (ADR 0002). Tema yang masih dirujuk
+  -- frame tidak bisa dihapus.
+  theme_id BIGINT NOT NULL REFERENCES themes(id) ON DELETE RESTRICT
 );
+
+-- DB lama: tabel frames sudah ada tanpa theme_id. Kolom ditambah di sini (masih
+-- boleh kosong) supaya seed frame default di bawah bisa mengisinya; migrasi
+-- kompatibilitas memasukkan frame lama ke Tema lalu membuat kolom ini wajib.
+ALTER TABLE frames ADD COLUMN IF NOT EXISTS theme_id BIGINT REFERENCES themes(id) ON DELETE RESTRICT;
 
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
@@ -149,8 +170,11 @@ ON CONFLICT (code) DO NOTHING;
 
 -- ─── Seed: Frames (4 frame default dengan slot coordinates) ──────────────────
 
-INSERT INTO frames (id, name, file_path, thumb_url, photo_slots, canvas_width, canvas_height, slots, sort_order)
-VALUES
+-- Frame default masuk Tema "Umum" (aktif). Tema itu hanya dibuat kalau ada frame
+-- default yang belum ada, supaya "Umum" yang sudah diganti nama atau dihapus
+-- admin tidak muncul lagi di setiap boot.
+CREATE TEMP TABLE default_frames ON COMMIT DROP AS
+SELECT * FROM (VALUES
   ('frame-164', 'Frame 164', 'frames/frame-164.svg', '/storage/frames/frame-164.svg', 6, 464, 696,
    '[
       {"id":"slot-1","shape":"rect","x":13.00, "y":22.00,  "width":207.63,"height":204.12,"label":"Top Left"},
@@ -188,6 +212,18 @@ VALUES
       {"id":"slot-5","shape":"ellipse","x":11.26, "y":419.00, "width":210.63,"height":166.00,"label":"Bottom Left"},
       {"id":"slot-6","shape":"ellipse","x":242.63,"y":422.00, "width":209.00,"height":159.00,"label":"Bottom Right"}
    ]'::jsonb, 4)
+) AS v (id, name, file_path, thumb_url, photo_slots, canvas_width, canvas_height, slots, sort_order)
+WHERE NOT EXISTS (SELECT 1 FROM frames f WHERE f.id = v.id);
+
+INSERT INTO themes (name, is_active)
+SELECT 'Umum', 1
+WHERE EXISTS (SELECT 1 FROM default_frames)
+ON CONFLICT ((lower(name))) DO NOTHING;
+
+INSERT INTO frames (id, name, file_path, thumb_url, photo_slots, canvas_width, canvas_height, slots, sort_order, theme_id)
+SELECT d.id, d.name, d.file_path, d.thumb_url, d.photo_slots, d.canvas_width, d.canvas_height, d.slots, d.sort_order,
+       (SELECT t.id FROM themes t WHERE lower(t.name) = 'umum')
+FROM default_frames d
 -- Insert-only: lihat catatan pada seed packages. DO NOTHING agar nama/slot/canvas
 -- frame default yang diedit admin tidak ke-reset ke nilai seed tiap server boot.
 ON CONFLICT (id) DO NOTHING;

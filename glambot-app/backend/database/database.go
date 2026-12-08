@@ -269,6 +269,9 @@ func applyCompatibilityMigrations(db *DBWrapper) error {
 			return err
 		}
 	}
+	if err := migrateFrameThemes(db); err != nil {
+		return err
+	}
 	if err := seedAudioScripts(db); err != nil {
 		return err
 	}

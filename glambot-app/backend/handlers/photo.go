@@ -188,13 +188,13 @@ func GetSessionPhotos(w http.ResponseWriter, r *http.Request) {
 }
 
 // GET /api/frames
-// List semua frame aktif dari DB (dengan slot data)
+// List frame yang tampil di booth (aturan boothVisibleFrame), dengan slot data.
 func GetFrames(w http.ResponseWriter, r *http.Request) {
 	rows, err := database.DB.Query(`
 		SELECT id, name, COALESCE(category, ''), file_path, thumb_url, photo_slots, canvas_width, canvas_height, slots
-		FROM frames
-		WHERE is_active = 1
-		ORDER BY sort_order ASC, `+frameNameOrder("", "ASC"))
+		FROM frames f
+		WHERE `+boothVisibleFrame+`
+		ORDER BY f.sort_order ASC, `+frameNameOrder("f.", "ASC"))
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "Failed to load frames")
 		return

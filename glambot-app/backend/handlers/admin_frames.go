@@ -199,7 +199,7 @@ func AdminFrameStats(w http.ResponseWriter, r *http.Request) {
 		UsedToday int `json:"usedToday"`
 	}{}
 	_ = database.DB.QueryRow(`SELECT COUNT(*) FROM frames`).Scan(&stats.Total)
-	_ = database.DB.QueryRow(`SELECT COUNT(*) FROM frames WHERE is_active = 1`).Scan(&stats.Active)
+	_ = database.DB.QueryRow(`SELECT COUNT(*) FROM frames f WHERE `+boothVisibleFrame).Scan(&stats.Active)
 	stats.Inactive = stats.Total - stats.Active
 	_ = database.DB.QueryRow(
 		`SELECT COUNT(*) FROM sessions WHERE frame_id IS NOT NULL AND frame_id <> '' AND created_at::date = NOW()::date`,
@@ -289,10 +289,12 @@ func AdminCreateFrame(w http.ResponseWriter, r *http.Request) {
 		filePath, thumbURL, fileSize = path, path, humanSize(size)
 	}
 
+	// Sementara form upload belum memilih Tema (tiket 04 mewajibkannya), frame
+	// baru masuk Tema yang pertama dibuat ("Umum" saat fitur Tema dirilis).
 	_, err := database.DB.Exec(
 		`INSERT INTO frames (id, name, file_path, thumb_url, photo_slots, canvas_width,
-			canvas_height, slots, is_active, frame_code, category, description, file_size)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?)`,
+			canvas_height, slots, is_active, frame_code, category, description, file_size, theme_id)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, (SELECT MIN(id) FROM themes))`,
 		id, name, filePath, thumbURL, photoSlots, canvasW, canvasH, slotsJSON,
 		boolToInt(status != "inactive"), id, category, r.FormValue("description"), fileSize,
 	)
