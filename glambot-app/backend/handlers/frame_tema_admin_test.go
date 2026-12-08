@@ -56,7 +56,7 @@ func (l adminFrameList) ids() []string {
 	return ids
 }
 
-func temaID(t *testing.T, name string) int64 {
+func temaIDOf(t *testing.T, name string) int64 {
 	t.Helper()
 	var id int64
 	if err := database.DB.QueryRow(`SELECT id FROM themes WHERE name = ?`, name).Scan(&id); err != nil {
@@ -73,8 +73,8 @@ func TestAdminFrameListIncludesTemaOfEachFrame(t *testing.T) {
 	for _, f := range adminListFrames(t, "").Data {
 		got[f.ID] = f.Theme
 	}
-	umum := adminFrameTema{ID: temaID(t, "Umum"), Name: "Umum", IsActive: true}
-	natal := adminFrameTema{ID: temaID(t, "Natal"), Name: "Natal", IsActive: false}
+	umum := adminFrameTema{ID: temaIDOf(t, "Umum"), Name: "Umum", IsActive: true}
+	natal := adminFrameTema{ID: temaIDOf(t, "Natal"), Name: "Natal", IsActive: false}
 	want := map[string]adminFrameTema{
 		"frame-u-on": umum, "frame-u-off": umum,
 		"frame-n-on": natal, "frame-n-off": natal,
@@ -89,7 +89,7 @@ func TestAdminFrameListFiltersByTemaAndKategori(t *testing.T) {
 	seedFramesInTemas(t)
 	mustExec(t, `UPDATE frames SET category = 'Group' WHERE id IN ('frame-u-on', 'frame-n-off')`)
 	mustExec(t, `UPDATE frames SET category = 'Personal' WHERE id IN ('frame-u-off', 'frame-n-on')`)
-	natal := strconv.FormatInt(temaID(t, "Natal"), 10)
+	natal := strconv.FormatInt(temaIDOf(t, "Natal"), 10)
 
 	if got := adminListFrames(t, "theme="+natal+"&sortBy=name&sortOrder=asc").ids(); !reflect.DeepEqual(got, []string{"frame-n-off", "frame-n-on"}) {
 		t.Errorf("filter Tema Natal = %v", got)
@@ -134,11 +134,11 @@ func TestAdminFrameListCarriesAllTemas(t *testing.T) {
 	seedFramesInTemas(t)
 	mustExec(t, `INSERT INTO themes (name, is_active) VALUES ('Valentine', 0)`)
 
-	got := adminListFrames(t, "theme="+strconv.FormatInt(temaID(t, "Natal"), 10)).Themes
+	got := adminListFrames(t, "theme="+strconv.FormatInt(temaIDOf(t, "Natal"), 10)).Themes
 	want := []adminFrameTema{
-		{ID: temaID(t, "Natal"), Name: "Natal", IsActive: false},
-		{ID: temaID(t, "Umum"), Name: "Umum", IsActive: true},
-		{ID: temaID(t, "Valentine"), Name: "Valentine", IsActive: false},
+		{ID: temaIDOf(t, "Natal"), Name: "Natal", IsActive: false},
+		{ID: temaIDOf(t, "Umum"), Name: "Umum", IsActive: true},
+		{ID: temaIDOf(t, "Valentine"), Name: "Valentine", IsActive: false},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("themes = %+v, mau %+v", got, want)
@@ -186,7 +186,7 @@ func TestUploadFrameRequiresExistingTema(t *testing.T) {
 func TestUploadFrameGoesIntoChosenTema(t *testing.T) {
 	isolatedDB(t)
 	seedFramesInTemas(t)
-	natal := temaID(t, "Natal")
+	natal := temaIDOf(t, "Natal")
 
 	w := uploadFrame(t, map[string]string{"theme_id": strconv.FormatInt(natal, 10)})
 	if w.Code != http.StatusOK {
@@ -242,7 +242,7 @@ func TestEditFrameChangesTema(t *testing.T) {
 	isolatedDB(t)
 	seedFramesInTemas(t)
 
-	w := editFrame(t, "frame-u-on", map[string]string{"theme_id": strconv.FormatInt(temaID(t, "Natal"), 10)})
+	w := editFrame(t, "frame-u-on", map[string]string{"theme_id": strconv.FormatInt(temaIDOf(t, "Natal"), 10)})
 	if w.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", w.Code, w.Body)
 	}
