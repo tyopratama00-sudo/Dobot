@@ -1192,15 +1192,16 @@ Edge case yang dihandle: kalau halaman refresh tepat saat `sessionTimeLeft` suda
 
 ## Tes yang menulis ke database
 
-Tes migrasi dan Mode Gratis memakai schema sekali pakai di database terpisah, dan dilewati kalau `TEST_DATABASE_URL` belum diset. Nama database wajib berakhiran `_test`, jadi tes ini tidak bisa berjalan di database booth.
+Semua tes backend yang memakai database berjalan di schema sekali pakai (`dbtest.Schema`, lewat `isolatedDB` atau `freshDB`) di database terpisah, dan dilewati kalau `TEST_DATABASE_URL` belum diset. Nama database wajib berakhiran `_test`, jadi tes tidak bisa berjalan di database booth.
 
 ```bash
-psql -U postgres -c "CREATE DATABASE photobooth_test"
+psql -U postgres -c "CREATE DATABASE photobooth_test"   # sekali saja
 cd backend
-TEST_DATABASE_URL="postgres://USER:PASS@localhost:5432/photobooth_test?sslmode=disable"   go test ./database/... ./handlers -run "Fresh|AdminZero|FreeModeSurvives|FreeModeBefore|CreateSession|RestartHeals|RestartKeeps"
+scripts/test.sh                        # semua paket
+scripts/test.sh ./handlers -run Tema   # argumen diteruskan ke go test
 ```
 
-`TestFreeModeRoundTrip` (`handlers/free_mode_test.go`) dan `admin_extra_test.go` masih memakai database dari `backend/.env` dan mengubah datanya sementara. Jangan jalankan `go test ./handlers` tanpa `-run` di booth yang sedang dipakai.
+`scripts/test.sh` menurunkan `TEST_DATABASE_URL` dari `DATABASE_URL` di `backend/.env` dengan nama database diganti `photobooth_test`, kecuali `TEST_DATABASE_URL` sudah diset. Di Windows, jalankan dari Git Bash.
 
 ---
 

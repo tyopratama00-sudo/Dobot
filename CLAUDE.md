@@ -1,5 +1,9 @@
 # CLAUDE.md
 
+## Backend tests
+
+Run Go tests with `glambot-app/backend/scripts/test.sh [pkg] [go test flags]`: it points them at `photobooth_test`. New DB tests use `isolatedDB(t)` (handlers) or `freshDB` (database).
+
 ## Agent skills
 
 ### Issue tracker
