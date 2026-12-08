@@ -180,6 +180,8 @@ func Setup(storagePath string) http.Handler {
 				r.Post("/themes", handlers.AdminCreateTheme)
 				r.Patch("/themes/{id}", handlers.AdminUpdateTheme)
 				r.Delete("/themes/{id}", handlers.AdminDeleteTheme)
+				r.Get("/themes/{id}", handlers.AdminGetTheme)
+				r.Post("/themes/{id}/frames", handlers.AdminMoveFramesToTheme)
 
 				// Vouchers ({id} = code)
 				r.Get("/vouchers", handlers.AdminListVouchers)

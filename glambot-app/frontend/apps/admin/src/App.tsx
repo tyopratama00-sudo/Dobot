@@ -10,6 +10,7 @@ import { Packages } from './pages/Packages';
 import { Reports } from './pages/Reports';
 import { Sessions } from './pages/Sessions';
 import { Settings } from './pages/Settings';
+import { ThemeDetail } from './pages/ThemeDetail';
 import { Themes } from './pages/Themes';
 import { Vouchers } from './pages/Vouchers';
 import { Toasts } from './ui';
@@ -94,7 +95,7 @@ function Page({ route, user }: { route: string; user: string }) {
     case 'frame':
       return <Frames />;
     case 'tema':
-      return <Themes />;
+      return id ? <ThemeDetail id={decodeURIComponent(id)} /> : <Themes />;
     case 'voucher':
       return <Vouchers />;
     case 'audio':

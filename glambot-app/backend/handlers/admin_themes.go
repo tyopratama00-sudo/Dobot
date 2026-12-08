@@ -82,6 +82,111 @@ func AdminListThemes(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, map[string]any{"data": list})
 }
 
+// GET /api/admin/themes/{id} — Tema beserta semua frame di dalamnya, urut
+// seperti di booth (sort_order lalu nama).
+func AdminGetTheme(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	t, err := loadTheme(id)
+	if errors.Is(err, sql.ErrNoRows) {
+		respondError(w, http.StatusNotFound, "Tema tidak ditemukan")
+		return
+	}
+	if err != nil {
+		respondInternal(w, "load theme", err)
+		return
+	}
+
+	rows, err := database.DB.Query(`SELECT `+frameSelectCols+` `+frameFromJoin+
+		` WHERE f.theme_id = ? ORDER BY f.sort_order ASC, `+frameNameOrder("f.", "ASC"), t.ID)
+	if err != nil {
+		respondInternal(w, "list theme frames", err)
+		return
+	}
+	defer rows.Close()
+	frames := []frameResponse{}
+	for rows.Next() {
+		f, err := scanFrame(rows)
+		if err != nil {
+			respondInternal(w, "scan frame", err)
+			return
+		}
+		frames = append(frames, f)
+	}
+	if err := rows.Err(); err != nil {
+		respondInternal(w, "list theme frames", err)
+		return
+	}
+	respondJSON(w, http.StatusOK, struct {
+		themeResponse
+		Frames []frameResponse `json:"frames"`
+	}{t, frames})
+}
+
+// POST /api/admin/themes/{id}/frames {frameIds} — pindahkan frame-frame itu
+// ke Tema {id} dalam satu transaksi. Semua id harus dikenal; kalau ada satu
+// saja yang tidak, tidak ada frame yang berpindah. Status aktif frame tidak
+// disentuh.
+func AdminMoveFramesToTheme(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var body struct {
+		FrameIDs []string `json:"frameIds"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		respondError(w, http.StatusBadRequest, "Body tidak valid")
+		return
+	}
+	seen := map[string]bool{}
+	ids := []string{}
+	for _, fid := range body.FrameIDs {
+		if !seen[fid] {
+			seen[fid] = true
+			ids = append(ids, fid)
+		}
+	}
+	if len(ids) == 0 {
+		respondError(w, http.StatusBadRequest, "Pilih minimal satu frame")
+		return
+	}
+
+	tx, err := database.DB.Begin()
+	if err != nil {
+		respondInternal(w, "begin move frames", err)
+		return
+	}
+	defer tx.Rollback()
+
+	// FOR SHARE: Tema tujuan tidak bisa dihapus selagi frame dipindahkan.
+	var themeID int64
+	err = tx.QueryRow(`SELECT id FROM themes WHERE id::text = ? FOR SHARE`, id).Scan(&themeID)
+	if errors.Is(err, sql.ErrNoRows) {
+		respondError(w, http.StatusNotFound, "Tema tujuan tidak ditemukan")
+		return
+	}
+	if err != nil {
+		respondInternal(w, "load target theme", err)
+		return
+	}
+
+	res, err := tx.Exec(`UPDATE frames SET theme_id = ?, updated_at = NOW() WHERE id = ANY(?)`, themeID, pq.Array(ids))
+	if err != nil {
+		respondInternal(w, "move frames", err)
+		return
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		respondInternal(w, "move frames", err)
+		return
+	} else if int(n) != len(ids) {
+		respondError(w, http.StatusBadRequest,
+			fmt.Sprintf("%d frame tidak dikenal. Tidak ada frame yang dipindahkan.", len(ids)-int(n)))
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		respondInternal(w, "commit move frames", err)
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]any{"success": true, "moved": len(ids)})
+}
+
 // POST /api/admin/themes {name} — Tema baru selalu nonaktif dan kosong.
 func AdminCreateTheme(w http.ResponseWriter, r *http.Request) {
 	var body struct {

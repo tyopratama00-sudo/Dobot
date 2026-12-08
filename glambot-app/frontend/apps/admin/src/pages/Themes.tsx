@@ -72,7 +72,9 @@ export function Themes() {
               {(list ?? []).map((t) => (
                 <tr key={t.id}>
                   <td>
-                    <b>{t.name}</b>
+                    <a href={`#/tema/${t.id}`}>
+                      <b>{t.name}</b>
+                    </a>
                   </td>
                   <td>
                     {t.active_frame_count} / {t.frame_count}
@@ -85,6 +87,9 @@ export function Themes() {
                   </td>
                   <td>
                     <div className="btns">
+                      <a className="btn" href={`#/tema/${t.id}`}>
+                        Lihat frame
+                      </a>
                       <button className="btn" onClick={() => setRename(t)}>
                         Ganti nama
                       </button>
