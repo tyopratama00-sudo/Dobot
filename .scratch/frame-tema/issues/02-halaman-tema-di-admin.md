@@ -12,11 +12,15 @@ Spec: `.scratch/frame-tema/spec.md`. Glossary: Tema.
 
 **Blocked by:** 01 (Tema di database dan booth)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Daftar Tema menampilkan nama, status aktif, dan jumlah frame aktif/total tiap Tema.
-- [ ] Membuat Tema menghasilkan Tema nonaktif tanpa frame. Nama kosong atau yang sudah dipakai (tanpa membedakan huruf besar-kecil) ditolak.
-- [ ] Mengganti nama ke nama yang dipakai Tema lain ditolak. Mengganti nama tidak memindahkan frame.
-- [ ] Menyalakan atau mematikan Tema langsung mengubah daftar frame booth, tanpa mengubah status aktif frame-frame di dalamnya.
-- [ ] Menghapus Tema yang masih berisi frame ditolak dengan pesan berisi jumlah frame. Tema kosong bisa dihapus.
+- [x] Daftar Tema menampilkan nama, status aktif, dan jumlah frame aktif/total tiap Tema.
+- [x] Membuat Tema menghasilkan Tema nonaktif tanpa frame. Nama kosong atau yang sudah dipakai (tanpa membedakan huruf besar-kecil) ditolak.
+- [x] Mengganti nama ke nama yang dipakai Tema lain ditolak. Mengganti nama tidak memindahkan frame.
+- [x] Menyalakan atau mematikan Tema langsung mengubah daftar frame booth, tanpa mengubah status aktif frame-frame di dalamnya.
+- [x] Menghapus Tema yang masih berisi frame ditolak dengan pesan berisi jumlah frame. Tema kosong bisa dihapus.
 - [ ] Halaman "Tema" di admin bisa dipakai untuk semua hal di atas. Dicek manual di browser.
+
+## Comments
+
+- Diselesaikan di branch `feat/frame-tema` (tip `fc44f19`). Tes backend lulus di `photobooth_test`. Kotak yang belum dicentang adalah pengecekan manual di browser.

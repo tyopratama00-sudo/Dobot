@@ -17,14 +17,18 @@ Spec: `.scratch/frame-tema/spec.md`. Glossary: Tema, Kategori. ADR: `docs/adr/00
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Migrasi: frame lama masuk "Umum" yang aktif, dan 7 frame Natal masuk "Natal & Tahun Baru" yang aktif.
-- [ ] Migrasi: frame Natal yang dipindah ke Tema lain sesudah migrasi tidak ditarik kembali saat restart. Migrasi aman dijalankan ulang.
-- [ ] Migrasi di database tanpa frame Natal tidak gagal, dan semua frame masuk "Umum".
-- [ ] Daftar frame booth hanya berisi frame yang aktif dengan Tema aktif. Urutan dan bentuk responsnya tidak berubah.
-- [ ] Mematikan lalu menyalakan Tema tidak menyalakan frame yang dimatikan sendiri.
-- [ ] Angka frame aktif di dashboard dan statistik "aktif" di halaman Frame menghitung frame yang tampil di booth.
-- [ ] Tes file seed (titik uji baru, schema sekali pakai): seed Natal membuat "Natal & Tahun Baru" dalam keadaan nonaktif kalau belum ada dan memasukkan frame-nya ke sana, tidak mengubah status Tema yang sudah ada, dan aman dijalankan ulang.
-- [ ] `init.sql` lalu `seed_frames.sql`, `seed_frames_2026-11.sql`, dan `seed_frames_2026-12-natal.sql` berjalan tanpa error di database kosong.
-- [ ] Semua tes memakai `isolatedDB`/`dbtest.Schema`, tidak ada yang memakai `testDB(t)`.
+- [x] Migrasi: frame lama masuk "Umum" yang aktif, dan 7 frame Natal masuk "Natal & Tahun Baru" yang aktif.
+- [x] Migrasi: frame Natal yang dipindah ke Tema lain sesudah migrasi tidak ditarik kembali saat restart. Migrasi aman dijalankan ulang.
+- [x] Migrasi di database tanpa frame Natal tidak gagal, dan semua frame masuk "Umum".
+- [x] Daftar frame booth hanya berisi frame yang aktif dengan Tema aktif. Urutan dan bentuk responsnya tidak berubah.
+- [x] Mematikan lalu menyalakan Tema tidak menyalakan frame yang dimatikan sendiri.
+- [x] Angka frame aktif di dashboard dan statistik "aktif" di halaman Frame menghitung frame yang tampil di booth.
+- [x] Tes file seed (titik uji baru, schema sekali pakai): seed Natal membuat "Natal & Tahun Baru" dalam keadaan nonaktif kalau belum ada dan memasukkan frame-nya ke sana, tidak mengubah status Tema yang sudah ada, dan aman dijalankan ulang.
+- [x] `init.sql` lalu `seed_frames.sql`, `seed_frames_2026-11.sql`, dan `seed_frames_2026-12-natal.sql` berjalan tanpa error di database kosong.
+- [x] Semua tes memakai `isolatedDB`/`dbtest.Schema`, tidak ada yang memakai `testDB(t)`.
+
+## Comments
+
+- Diselesaikan di branch `feat/frame-tema` (tip `fc44f19`). Tes backend lulus di `photobooth_test`. Kotak yang belum dicentang adalah pengecekan manual di browser.

@@ -12,10 +12,14 @@ Spec: `.scratch/frame-tema/spec.md`. Glossary: Tema.
 
 **Blocked by:** 02 (Halaman Tema di admin)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Detail Tema mengembalikan semua frame di dalamnya, dan hanya frame itu.
-- [ ] Memindahkan beberapa frame ke Tema lain mengubah Tema semuanya. Jumlah frame aktif/total kedua Tema ikut berubah.
-- [ ] Pindah ke Tema yang tidak ada ditolak. Daftar berisi id frame yang tidak dikenal ditolak, dan tidak ada frame yang berpindah.
-- [ ] Frame aktif yang dipindah ke Tema nonaktif tidak lagi muncul di daftar frame booth. Status aktif frame-nya tetap.
+- [x] Detail Tema mengembalikan semua frame di dalamnya, dan hanya frame itu.
+- [x] Memindahkan beberapa frame ke Tema lain mengubah Tema semuanya. Jumlah frame aktif/total kedua Tema ikut berubah.
+- [x] Pindah ke Tema yang tidak ada ditolak. Daftar berisi id frame yang tidak dikenal ditolak, dan tidak ada frame yang berpindah.
+- [x] Frame aktif yang dipindah ke Tema nonaktif tidak lagi muncul di daftar frame booth. Status aktif frame-nya tetap.
 - [ ] Halaman detail Tema dengan kotak pilih dan aksi "Pindahkan ke Tema…" bisa dipakai di admin. Dicek manual di browser.
+
+## Comments
+
+- Diselesaikan di branch `feat/frame-tema` (tip `fc44f19`). Tes backend lulus di `photobooth_test`. Kotak yang belum dicentang adalah pengecekan manual di browser.

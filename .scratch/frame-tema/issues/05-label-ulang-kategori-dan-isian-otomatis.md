@@ -12,14 +12,16 @@ Spec: `.scratch/frame-tema/spec.md`. Glossary: Kategori.
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Migrasi: frame 1–2 slot menjadi Group, dan frame 3+ slot menjadi Personal, apa pun label sebelumnya.
-- [ ] Kategori yang diubah admin sesudah migrasi tetap sama setelah restart. Label ulang tidak berjalan dua kali.
-- [ ] Migrasi aman dijalankan ulang.
+- [x] Migrasi: frame 1–2 slot menjadi Group, dan frame 3+ slot menjadi Personal, apa pun label sebelumnya.
+- [x] Kategori yang diubah admin sesudah migrasi tetap sama setelah restart. Label ulang tidak berjalan dua kali.
+- [x] Migrasi aman dijalankan ulang.
 - [ ] Form tambah frame mengisi Kategori dari jumlah slot dan mengikutinya saat jumlah slot berubah, sampai admin memilih Kategori sendiri. Dicek manual di browser.
-- [ ] Tes memakai schema sekali pakai, tidak memakai `testDB(t)`.
+- [x] Tes memakai schema sekali pakai, tidak memakai `testDB(t)`.
 
 ## Comments
 
 - Tiket 04 juga mengubah form frame di admin. Kalau 04 dan 05 dikerjakan bersamaan, kemungkinan ada konflik merge di file form tersebut.
+
+- Diselesaikan di branch `feat/frame-tema` (tip `fc44f19`). Tes backend lulus di `photobooth_test`. Kotak yang belum dicentang adalah pengecekan manual di browser.

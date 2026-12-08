@@ -1,6 +1,6 @@
 # Tema frame
 
-Status: ready-for-agent
+Status: resolved
 
 Istilah mengikuti `GLOSSARY.md` (Tema, Kategori). Keputusan "setiap frame masuk tepat satu Tema" dicatat di `docs/adr/0002-satu-frame-tepat-satu-tema.md`.
 
