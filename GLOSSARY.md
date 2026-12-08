@@ -33,5 +33,5 @@ Kelompok frame yang dikelola dan dinyalakan bersama oleh admin, misalnya Natal a
 _Avoid_: Kategori, koleksi, musim
 
 **Kategori**:
-Sifat sebuah frame menurut ukuran slotnya: **Personal** untuk frame dengan banyak slot kecil, sehingga foto ikut terpotong saat masuk ke slot, dan **Group** untuk frame dengan sedikit slot besar, sehingga foto masuk utuh. Kategori melekat di frame, terlepas dari Temanya.
+Sifat sebuah frame menurut ukuran slotnya: **Personal** untuk frame dengan banyak slot kecil, sehingga foto ikut terpotong saat masuk ke slot, dan **Group** untuk frame dengan sedikit slot besar, sehingga foto masuk utuh. Patokannya 1–2 slot untuk Group dan 3 slot atau lebih untuk Personal, tetapi admin yang menentukan Kategori tiap frame. Kategori melekat di frame, terlepas dari Temanya.
 _Avoid_: Tema, tipe frame, jenis frame

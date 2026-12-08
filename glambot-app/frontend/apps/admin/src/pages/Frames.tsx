@@ -180,8 +180,8 @@ export function Frames() {
   );
 }
 
-// Kategori dari jumlah slot: 1–2 slot = Group, 3+ = Personal (aturan di
-// .scratch/frame-tema/spec.md, Implementation Decisions: "Kategori").
+// Kategori dari jumlah slot: 1–2 slot = Group, 3+ = Personal (patokan
+// Kategori di GLOSSARY.md).
 // undefined kalau JSON slot belum valid atau masih kosong.
 function categoryForSlots(slotsJSON: string): string | undefined {
   try {
