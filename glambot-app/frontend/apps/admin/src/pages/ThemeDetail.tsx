@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { get, media, post } from '../api';
 import { Modal, statusChip, toast, usePoll } from '../ui';
-import { loadThemes, type Theme } from './Themes';
+import { loadThemes, themeOptionLabel, type Theme } from './Themes';
 
 interface ThemeFrame {
   id: string;
@@ -160,8 +160,7 @@ function MoveFrames({ from, frames, onClose, onMoved }: { from: Theme; frames: T
             <option value="">Pilih Tema…</option>
             {others.map((t) => (
               <option key={t.id} value={t.id}>
-                {t.name}
-                {t.is_active ? '' : ' (nonaktif)'}
+                {themeOptionLabel(t)}
               </option>
             ))}
           </select>

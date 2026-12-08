@@ -97,6 +97,11 @@ func TestAdminFrameListFiltersByTemaAndKategori(t *testing.T) {
 	if got := adminListFrames(t, "theme="+natal+"&category=Group").ids(); !reflect.DeepEqual(got, []string{"frame-n-off"}) {
 		t.Errorf("filter Tema Natal + Group = %v, mau [frame-n-off]", got)
 	}
+	// Id Tema yang bukan angka tidak cocok dengan Tema mana pun, sama seperti
+	// filter Kategori dengan nilai yang tidak dikenal.
+	if got := adminListFrames(t, "theme=abc").ids(); len(got) != 0 {
+		t.Errorf("filter Tema bukan angka = %v, mau kosong", got)
+	}
 }
 
 // Filter status memakai status frame sendiri: frame aktif di Tema nonaktif

@@ -294,7 +294,8 @@ func applyCompatibilityMigrations(db *DBWrapper) error {
 }
 
 // relabelFrameCategoriesOnce memberi label ulang Kategori semua frame dari
-// jumlah slot: 1–2 slot = Group, 3+ slot = Personal (GLOSSARY.md: Kategori).
+// jumlah slot: 1–2 slot = Group, 3+ slot = Personal (aturan di
+// .scratch/frame-tema/spec.md, Implementation Decisions: "Kategori").
 // Hanya sekali per database, dijaga penanda frame_category_relabel_v1 di
 // seed_flags: sesudahnya Kategori dipilih admin dan tidak ditimpa saat restart.
 // Penanda dan label ulang ada di satu statement, jadi keduanya jalan bersama.

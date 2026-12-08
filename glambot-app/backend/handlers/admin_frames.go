@@ -35,16 +35,7 @@ type frameResponse struct {
 	DateCreated  string          `json:"date_created"`
 	LastModified string          `json:"last_modified"`
 	LastUsed     string          `json:"last_used"`
-	Theme        frameTema       `json:"theme"`
-}
-
-// frameTema adalah Tema sebuah frame seperti yang dilihat admin. IsActive di
-// sini status Temanya, bukan status frame: frame aktif dengan Tema nonaktif
-// tidak tampil di booth.
-type frameTema struct {
-	ID       int64  `json:"id"`
-	Name     string `json:"name"`
-	IsActive bool   `json:"is_active"`
+	Theme        themeRef        `json:"theme"`
 }
 
 // ensureSlotIDs memberi id unik & stabil (berbasis posisi) ke tiap slot —
@@ -96,25 +87,25 @@ const frameFromJoin = `FROM frames f
 		GROUP BY frame_id
 	) agg ON agg.frame_id = f.id`
 
-func scanFrame(s interface{ Scan(...any) error }) (frameResponse, error) {
+func scanFrame(s rowScanner) (frameResponse, error) {
 	var (
-		f          frameResponse
-		isActive   int
-		slotsBytes []byte
-		created    time.Time
-		modified   time.Time
-		lastUsed   sql.NullTime
-		temaActive int
+		f           frameResponse
+		isActive    int
+		slotsBytes  []byte
+		created     time.Time
+		modified    time.Time
+		lastUsed    sql.NullTime
+		themeActive int
 	)
 	err := s.Scan(&f.ID, &f.FrameCode, &f.Name, &f.Category, &f.Description,
 		&f.FilePath, &f.ThumbURL, &f.PhotoSlots, &f.CanvasWidth, &f.CanvasHeight,
 		&slotsBytes, &isActive, &f.FileSize, &created, &modified,
 		&f.UsedCount, &f.UsedToday, &lastUsed,
-		&f.Theme.ID, &f.Theme.Name, &temaActive)
+		&f.Theme.ID, &f.Theme.Name, &themeActive)
 	if err != nil {
 		return f, err
 	}
-	f.Theme.IsActive = temaActive == 1
+	f.Theme.IsActive = themeActive == 1
 	if len(slotsBytes) > 0 {
 		f.Slots = slotsBytes
 	} else {
@@ -162,9 +153,9 @@ func AdminListFrames(w http.ResponseWriter, r *http.Request) {
 		where = append(where, "f.category = ?")
 		args = append(args, cat)
 	}
-	if tema := queryParam(r, "theme"); tema != "" {
-		where = append(where, "f.theme_id::text = ?")
-		args = append(args, tema)
+	if theme := queryParam(r, "theme"); theme != "" {
+		where = append(where, "f.theme_id = ?")
+		args = append(args, parseThemeID(theme))
 	}
 	whereSQL := strings.Join(where, " AND ")
 
@@ -209,9 +200,9 @@ func AdminListFrames(w http.ResponseWriter, r *http.Request) {
 		list = append(list, f)
 	}
 
-	temas, err := listFrameTemas()
+	themes, err := listThemes(themeRefSelect, scanThemeRef)
 	if err != nil {
-		respondInternal(w, "list frame temas", err)
+		respondInternal(w, "list frame themes", err)
 		return
 	}
 
@@ -219,29 +210,8 @@ func AdminListFrames(w http.ResponseWriter, r *http.Request) {
 	// frame. Tema dibuat dan dikelola di halaman Tema, bukan di sini.
 	respondJSON(w, http.StatusOK, struct {
 		adminListResponse
-		Themes []frameTema `json:"themes"`
-	}{adminListResponse{Data: list, Meta: buildMeta(total, page, limit)}, temas})
-}
-
-func listFrameTemas() ([]frameTema, error) {
-	rows, err := database.DB.Query(`SELECT id, name, is_active FROM themes ORDER BY lower(name), id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	temas := make([]frameTema, 0)
-	for rows.Next() {
-		var (
-			t      frameTema
-			active int
-		)
-		if err := rows.Scan(&t.ID, &t.Name, &active); err != nil {
-			return nil, err
-		}
-		t.IsActive = active == 1
-		temas = append(temas, t)
-	}
-	return temas, rows.Err()
+		Themes []themeRef `json:"themes"`
+	}{adminListResponse{Data: list, Meta: buildMeta(total, page, limit)}, themes})
 }
 
 // GET /api/admin/frames/stats
@@ -253,7 +223,7 @@ func AdminFrameStats(w http.ResponseWriter, r *http.Request) {
 		UsedToday int `json:"usedToday"`
 	}{}
 	_ = database.DB.QueryRow(`SELECT COUNT(*) FROM frames`).Scan(&stats.Total)
-	_ = database.DB.QueryRow(`SELECT COUNT(*) FROM frames f WHERE `+boothVisibleFrame).Scan(&stats.Active)
+	_ = database.DB.QueryRow(`SELECT COUNT(*) FROM frames f WHERE ` + boothVisibleFrame).Scan(&stats.Active)
 	stats.Inactive = stats.Total - stats.Active
 	_ = database.DB.QueryRow(
 		`SELECT COUNT(*) FROM sessions WHERE frame_id IS NOT NULL AND frame_id <> '' AND created_at::date = NOW()::date`,
@@ -331,7 +301,7 @@ func AdminCreateFrame(w http.ResponseWriter, r *http.Request) {
 	normSlots, slotCount := ensureSlotIDs([]byte(slotsJSON))
 	slotsJSON = string(normSlots)
 	photoSlots = slotCount
-	temaID, ok := frameTemaFromForm(w, r)
+	themeID, ok := frameThemeFromForm(w, r)
 	if !ok {
 		return
 	}
@@ -352,7 +322,7 @@ func AdminCreateFrame(w http.ResponseWriter, r *http.Request) {
 			canvas_height, slots, is_active, frame_code, category, description, file_size, theme_id)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?)`,
 		id, name, filePath, thumbURL, photoSlots, canvasW, canvasH, slotsJSON,
-		boolToInt(status != "inactive"), id, category, r.FormValue("description"), fileSize, temaID,
+		boolToInt(status != "inactive"), id, category, r.FormValue("description"), fileSize, themeID,
 	)
 	if err != nil {
 		respondInternal(w, "create frame", err)
@@ -362,25 +332,23 @@ func AdminCreateFrame(w http.ResponseWriter, r *http.Request) {
 	loadFrameByID(w, id)
 }
 
-// frameTemaFromForm membaca theme_id dari form frame: wajib, dan harus Tema
+// frameThemeFromForm membaca theme_id dari form frame: wajib, dan harus Tema
 // yang sudah ada (ADR 0002). Tema tidak dibuat dari form frame; Tema dibuat di
 // halaman Tema. Kalau tidak valid, respons 400 sudah dikirim dan ok = false.
-func frameTemaFromForm(w http.ResponseWriter, r *http.Request) (id int64, ok bool) {
+func frameThemeFromForm(w http.ResponseWriter, r *http.Request) (id int64, ok bool) {
 	raw := strings.TrimSpace(r.FormValue("theme_id"))
 	if raw == "" {
 		respondError(w, http.StatusBadRequest, "Tema wajib dipilih")
 		return 0, false
 	}
-	id, err := strconv.ParseInt(raw, 10, 64)
-	if err == nil {
-		err = database.DB.QueryRow(`SELECT id FROM themes WHERE id = ?`, id).Scan(&id)
-	}
-	if err == sql.ErrNoRows || errors.Is(err, strconv.ErrSyntax) || errors.Is(err, strconv.ErrRange) {
+	// Id bukan angka menjadi 0 (parseThemeID), yang tidak cocok dengan Tema mana pun.
+	err := database.DB.QueryRow(`SELECT id FROM themes WHERE id = ?`, parseThemeID(raw)).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
 		respondError(w, http.StatusBadRequest, "Tema tidak dikenal")
 		return 0, false
 	}
 	if err != nil {
-		respondInternal(w, "check frame tema", err)
+		respondInternal(w, "check frame theme", err)
 		return 0, false
 	}
 	return id, true
@@ -406,11 +374,11 @@ func AdminUpdateFrame(w http.ResponseWriter, r *http.Request) {
 
 	// Tema dicek lebih dulu supaya Tema yang ditolak tidak menyisakan perubahan lain.
 	if _, ok := r.MultipartForm.Value["theme_id"]; ok {
-		temaID, ok := frameTemaFromForm(w, r)
+		themeID, ok := frameThemeFromForm(w, r)
 		if !ok {
 			return
 		}
-		addSet("theme_id = ?", temaID)
+		addSet("theme_id = ?", themeID)
 	}
 	if v := r.FormValue("name"); v != "" {
 		addSet("name = ?", v)

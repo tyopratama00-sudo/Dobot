@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"photobooth/database"
@@ -15,23 +16,48 @@ import (
 	"github.com/lib/pq"
 )
 
+// themeRef adalah Tema seperti yang dilihat admin di frame: id, nama, dan
+// status Temanya. IsActive di sini status Temanya, bukan status frame: frame
+// aktif dengan Tema nonaktif tidak tampil di booth.
+type themeRef struct {
+	ID       int64  `json:"id"`
+	Name     string `json:"name"`
+	IsActive bool   `json:"is_active"`
+}
+
 // themeResponse adalah satu Tema di admin. FrameCount = semua frame di Tema;
 // ActiveFrameCount = frame yang status aktifnya sendiri menyala, terlepas dari
 // status Temanya (label "aktif/total" menunjukkan isi Tema).
 type themeResponse struct {
-	ID               int64  `json:"id"`
-	Name             string `json:"name"`
-	IsActive         bool   `json:"is_active"`
-	FrameCount       int    `json:"frame_count"`
-	ActiveFrameCount int    `json:"active_frame_count"`
+	themeRef
+	FrameCount       int `json:"frame_count"`
+	ActiveFrameCount int `json:"active_frame_count"`
 }
+
+const themeRefSelect = `SELECT t.id, t.name, t.is_active FROM themes t`
 
 const themeSelect = `SELECT t.id, t.name, t.is_active,
 	(SELECT COUNT(*) FROM frames f WHERE f.theme_id = t.id),
 	(SELECT COUNT(*) FROM frames f WHERE f.theme_id = t.id AND f.is_active = 1)
 	FROM themes t`
 
-func scanTheme(s interface{ Scan(...any) error }) (themeResponse, error) {
+// themeListOrder: urutan semua daftar Tema di admin (nama tanpa membedakan
+// huruf besar-kecil, lalu id).
+const themeListOrder = ` ORDER BY lower(t.name), t.id`
+
+type rowScanner interface{ Scan(...any) error }
+
+func scanThemeRef(s rowScanner) (themeRef, error) {
+	var (
+		t        themeRef
+		isActive int
+	)
+	err := s.Scan(&t.ID, &t.Name, &isActive)
+	t.IsActive = isActive == 1
+	return t, err
+}
+
+func scanTheme(s rowScanner) (themeResponse, error) {
 	var (
 		t        themeResponse
 		isActive int
@@ -41,15 +67,50 @@ func scanTheme(s interface{ Scan(...any) error }) (themeResponse, error) {
 	return t, err
 }
 
-func loadTheme(id string) (themeResponse, error) {
-	return scanTheme(database.DB.QueryRow(themeSelect+` WHERE t.id::text = ?`, id))
+// listThemes menjalankan selectSQL (themeRefSelect atau themeSelect) untuk
+// semua Tema dengan urutan themeListOrder.
+func listThemes[T any](selectSQL string, scan func(rowScanner) (T, error)) ([]T, error) {
+	rows, err := database.DB.Query(selectSQL + themeListOrder)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	list := make([]T, 0)
+	for rows.Next() {
+		t, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, t)
+	}
+	return list, rows.Err()
+}
+
+// parseThemeID membaca id Tema dari URL atau query. Id yang bukan angka
+// menjadi 0, yang tidak pernah dipakai Tema mana pun (id BIGSERIAL mulai 1),
+// jadi tidak cocok dengan Tema apa pun: handler menjawab 404 dan filter
+// daftar frame kosong, tanpa query yang membandingkan id sebagai teks.
+func parseThemeID(raw string) int64 {
+	id, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil {
+		return 0
+	}
+	return id
+}
+
+func themeIDParam(r *http.Request) int64 {
+	return parseThemeID(chi.URLParam(r, "id"))
+}
+
+func loadTheme(id int64) (themeResponse, error) {
+	return scanTheme(database.DB.QueryRow(themeSelect+` WHERE t.id = ?`, id))
 }
 
 // themeNameTaken: nama sudah dipakai Tema lain, tanpa membedakan huruf
-// besar-kecil. exceptID = Tema yang sedang diganti namanya ("" saat membuat).
-func themeNameTaken(name, exceptID string) (bool, error) {
+// besar-kecil. exceptID = Tema yang sedang diganti namanya (0 saat membuat).
+func themeNameTaken(name string, exceptID int64) (bool, error) {
 	var n int
-	err := database.DB.QueryRow(`SELECT COUNT(*) FROM themes WHERE lower(name) = lower(?) AND id::text <> ?`, name, exceptID).Scan(&n)
+	err := database.DB.QueryRow(`SELECT COUNT(*) FROM themes WHERE lower(name) = lower(?) AND id <> ?`, name, exceptID).Scan(&n)
 	return n > 0, err
 }
 
@@ -64,20 +125,10 @@ func respondThemeNotEmpty(w http.ResponseWriter, t themeResponse) {
 
 // GET /api/admin/themes
 func AdminListThemes(w http.ResponseWriter, r *http.Request) {
-	rows, err := database.DB.Query(themeSelect + ` ORDER BY lower(t.name), t.id`)
+	list, err := listThemes(themeSelect, scanTheme)
 	if err != nil {
 		respondInternal(w, "list themes", err)
 		return
-	}
-	defer rows.Close()
-	list := []themeResponse{}
-	for rows.Next() {
-		t, err := scanTheme(rows)
-		if err != nil {
-			respondInternal(w, "scan theme", err)
-			return
-		}
-		list = append(list, t)
 	}
 	respondJSON(w, http.StatusOK, map[string]any{"data": list})
 }
@@ -85,7 +136,7 @@ func AdminListThemes(w http.ResponseWriter, r *http.Request) {
 // GET /api/admin/themes/{id} — Tema beserta semua frame di dalamnya, urut
 // seperti di booth (sort_order lalu nama).
 func AdminGetTheme(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
+	id := themeIDParam(r)
 	t, err := loadTheme(id)
 	if errors.Is(err, sql.ErrNoRows) {
 		respondError(w, http.StatusNotFound, "Tema tidak ditemukan")
@@ -127,7 +178,7 @@ func AdminGetTheme(w http.ResponseWriter, r *http.Request) {
 // saja yang tidak, tidak ada frame yang berpindah. Status aktif frame tidak
 // disentuh.
 func AdminMoveFramesToTheme(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
+	id := themeIDParam(r)
 	var body struct {
 		FrameIDs []string `json:"frameIds"`
 	}
@@ -157,7 +208,7 @@ func AdminMoveFramesToTheme(w http.ResponseWriter, r *http.Request) {
 
 	// FOR SHARE: Tema tujuan tidak bisa dihapus selagi frame dipindahkan.
 	var themeID int64
-	err = tx.QueryRow(`SELECT id FROM themes WHERE id::text = ? FOR SHARE`, id).Scan(&themeID)
+	err = tx.QueryRow(`SELECT id FROM themes WHERE id = ? FOR SHARE`, id).Scan(&themeID)
 	if errors.Is(err, sql.ErrNoRows) {
 		respondError(w, http.StatusNotFound, "Tema tujuan tidak ditemukan")
 		return
@@ -201,7 +252,7 @@ func AdminCreateTheme(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadRequest, "Nama Tema wajib diisi")
 		return
 	}
-	if taken, err := themeNameTaken(name, ""); err != nil {
+	if taken, err := themeNameTaken(name, 0); err != nil {
 		respondInternal(w, "check theme name", err)
 		return
 	} else if taken {
@@ -219,7 +270,7 @@ func AdminCreateTheme(w http.ResponseWriter, r *http.Request) {
 		respondInternal(w, "create theme", err)
 		return
 	}
-	t, err := loadTheme(fmt.Sprint(id))
+	t, err := loadTheme(id)
 	if err != nil {
 		respondInternal(w, "load theme", err)
 		return
@@ -230,7 +281,7 @@ func AdminCreateTheme(w http.ResponseWriter, r *http.Request) {
 // PATCH /api/admin/themes/{id} {name?, isActive?} — ganti nama dan/atau
 // status aktif. Frame di dalamnya (termasuk status aktifnya) tidak disentuh.
 func AdminUpdateTheme(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
+	id := themeIDParam(r)
 	var body struct {
 		Name     *string `json:"name"`
 		IsActive *bool   `json:"isActive"`
@@ -274,7 +325,7 @@ func AdminUpdateTheme(w http.ResponseWriter, r *http.Request) {
 
 	if len(sets) > 0 {
 		sets = append(sets, "updated_at = NOW()")
-		_, err := database.DB.Exec(`UPDATE themes SET `+strings.Join(sets, ", ")+` WHERE id::text = ?`, append(args, id)...)
+		_, err := database.DB.Exec(`UPDATE themes SET `+strings.Join(sets, ", ")+` WHERE id = ?`, append(args, id)...)
 		if isUniqueViolation(err) {
 			respondThemeNameTaken(w, name)
 			return
@@ -296,7 +347,7 @@ func AdminUpdateTheme(w http.ResponseWriter, r *http.Request) {
 // DELETE /api/admin/themes/{id} — hanya Tema kosong. Database juga menolak
 // (FK ON DELETE RESTRICT); cek di sini supaya pesannya menyebut jumlah frame.
 func AdminDeleteTheme(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
+	id := themeIDParam(r)
 	t, err := loadTheme(id)
 	if errors.Is(err, sql.ErrNoRows) {
 		respondError(w, http.StatusNotFound, "Tema tidak ditemukan")
@@ -311,7 +362,7 @@ func AdminDeleteTheme(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, err = database.DB.Exec(`DELETE FROM themes WHERE id::text = ?`, id)
+	_, err = database.DB.Exec(`DELETE FROM themes WHERE id = ?`, id)
 	var pqErr *pq.Error
 	if errors.As(err, &pqErr) && pqErr.Code == "23503" {
 		// Ada frame yang masuk Tema ini di antara cek dan hapus.

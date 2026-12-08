@@ -2,10 +2,17 @@ import { useState } from 'react';
 import { del, get, patch, post } from '../api';
 import { Modal, toast, useAction, usePoll } from '../ui';
 
-export interface Theme {
+/** Tema seperti yang dibawa tiap frame. is_active = status Temanya, bukan status frame. */
+export interface ThemeRef {
   id: number;
   name: string;
   is_active: boolean;
+}
+
+/** Label Tema di pilihan dropdown; Tema nonaktif ditandai. */
+export const themeOptionLabel = (t: ThemeRef) => (t.is_active ? t.name : `${t.name} (nonaktif)`);
+
+export interface Theme extends ThemeRef {
   /** Semua frame di Tema. */
   frame_count: number;
   /** Frame yang status aktifnya sendiri menyala, terlepas dari status Tema. */

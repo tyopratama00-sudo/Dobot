@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { del, dt, get, http, media, qs, type Page } from '../api';
 import { Modal, Pager, Stat, statusChip, toast, useAction, usePoll } from '../ui';
+import { themeOptionLabel, type ThemeRef } from './Themes';
 
 interface Frame {
   id: string;
@@ -16,18 +17,11 @@ interface Frame {
   used_count: number;
   used_today: number;
   last_used: string;
-  theme: Tema;
-}
-
-/** Tema frame (GLOSSARY.md). is_active = status Temanya, bukan status frame. */
-interface Tema {
-  id: number;
-  name: string;
-  is_active: boolean;
+  theme: ThemeRef;
 }
 
 /** Daftar frame admin juga membawa semua Tema, untuk filter dan form. */
-type FramePage = Page<Frame> & { themes: Tema[] };
+type FramePage = Page<Frame> & { themes: ThemeRef[] };
 
 /** Frame aktif di Tema nonaktif tidak tampil di booth; ditandai redup. */
 function frameStatus(fr: Frame) {
@@ -42,9 +36,11 @@ function frameStatus(fr: Frame) {
 }
 
 export function Frames() {
-  const [f, setF] = useState({ search: '', status: '', category: '', theme: '', sortBy: '', page: 1 });
+  // sortBy kosong = urutan bawaan (urutan booth); sortOrder hanya dikirim kalau
+  // ada kolom urut, dan berlaku sama untuk Nama, Kategori, dan Tema.
+  const [f, setF] = useState({ search: '', status: '', category: '', theme: '', sortBy: '', sortOrder: 'asc', page: 1 });
   const [list, reloadList, err] = usePoll<FramePage>(
-    () => get(`/api/admin/frames?${qs({ ...f, sortOrder: f.sortBy ? 'asc' : '', limit: 24 })}`),
+    () => get(`/api/admin/frames?${qs({ ...f, sortOrder: f.sortBy ? f.sortOrder : '', limit: 24 })}`),
     0,
     [JSON.stringify(f)],
   );
@@ -92,8 +88,7 @@ export function Frames() {
               <option value="">Semua</option>
               {themes.map((t) => (
                 <option key={t.id} value={t.id}>
-                  {t.name}
-                  {t.is_active ? '' : ' (nonaktif)'}
+                  {themeOptionLabel(t)}
                 </option>
               ))}
             </select>
@@ -113,6 +108,13 @@ export function Frames() {
               <option value="name">Nama</option>
               <option value="category">Kategori</option>
               <option value="theme">Tema</option>
+            </select>
+          </label>
+          <label className="f">
+            Arah
+            <select value={f.sortOrder} onChange={(e) => set({ sortOrder: e.target.value })} disabled={!f.sortBy}>
+              <option value="asc">A–Z</option>
+              <option value="desc">Z–A</option>
             </select>
           </label>
           <button className="btn pr" onClick={() => setEdit('new')}>
@@ -178,7 +180,8 @@ export function Frames() {
   );
 }
 
-// Kategori dari jumlah slot (GLOSSARY.md): 1–2 slot = Group, 3+ = Personal.
+// Kategori dari jumlah slot: 1–2 slot = Group, 3+ = Personal (aturan di
+// .scratch/frame-tema/spec.md, Implementation Decisions: "Kategori").
 // undefined kalau JSON slot belum valid atau masih kosong.
 function categoryForSlots(slotsJSON: string): string | undefined {
   try {
@@ -197,7 +200,7 @@ function FrameForm({
   onSaved,
 }: {
   fr: Frame | null;
-  themes: Tema[];
+  themes: ThemeRef[];
   onClose: () => void;
   onSaved: () => Promise<unknown>;
 }) {
@@ -263,8 +266,7 @@ function FrameForm({
               </option>
               {themes.map((t) => (
                 <option key={t.id} value={t.id}>
-                  {t.name}
-                  {t.is_active ? '' : ' (nonaktif)'}
+                  {themeOptionLabel(t)}
                 </option>
               ))}
             </select>

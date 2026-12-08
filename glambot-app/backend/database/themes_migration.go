@@ -1,5 +1,7 @@
 package database
 
+import "fmt"
+
 // migrateFrameThemes memasukkan frame yang belum punya Tema ke Tema, lalu
 // membuat Tema wajib untuk setiap frame (ADR 0002). Tabel themes dan kolom
 // frames.theme_id sudah dibuat init.sql, yang selalu jalan lebih dulu.
@@ -22,7 +24,7 @@ func migrateFrameThemes(db *DBWrapper) error {
 		DECLARE
 			natal_ids TEXT[] := ARRAY['frame-57ba6140', 'frame-f0b3bb36', 'frame-f470c14d',
 				'frame-f89f1cc9', 'frame-7d473b12', 'frame-0fc53890', 'frame-a97addaf'];
-			theme BIGINT;
+			target_theme_id BIGINT;
 		BEGIN
 			IF NOT EXISTS (SELECT 1 FROM frames WHERE theme_id IS NULL) THEN
 				RETURN;
@@ -31,21 +33,21 @@ func migrateFrameThemes(db *DBWrapper) error {
 			IF EXISTS (SELECT 1 FROM frames WHERE theme_id IS NULL AND id = ANY (natal_ids)) THEN
 				INSERT INTO themes (name, is_active) VALUES ('Natal & Tahun Baru', 1)
 					ON CONFLICT ((lower(name))) DO NOTHING;
-				SELECT id INTO theme FROM themes WHERE lower(name) = lower('Natal & Tahun Baru');
-				UPDATE frames SET theme_id = theme WHERE theme_id IS NULL AND id = ANY (natal_ids);
+				SELECT id INTO target_theme_id FROM themes WHERE lower(name) = lower('Natal & Tahun Baru');
+				UPDATE frames SET theme_id = target_theme_id WHERE theme_id IS NULL AND id = ANY (natal_ids);
 			END IF;
 
 			INSERT INTO themes (name, is_active) VALUES ('Umum', 1)
 				ON CONFLICT ((lower(name))) DO NOTHING;
-			SELECT id INTO theme FROM themes WHERE lower(name) = 'umum';
-			UPDATE frames SET theme_id = theme WHERE theme_id IS NULL;
+			SELECT id INTO target_theme_id FROM themes WHERE lower(name) = 'umum';
+			UPDATE frames SET theme_id = target_theme_id WHERE theme_id IS NULL;
 		END
 		$tema$`,
 		`ALTER TABLE frames ALTER COLUMN theme_id SET NOT NULL`,
 	}
 	for _, statement := range statements {
 		if _, err := db.inner.Exec(statement); err != nil {
-			return err
+			return fmt.Errorf("migrate frame themes: %w", err)
 		}
 	}
 	return nil

@@ -78,8 +78,10 @@ func TestTemaDetailOfUnknownTemaIsNotFound(t *testing.T) {
 	isolatedDB(t)
 	seedFramesInTemas(t)
 
-	if code, body := adminCall(t, AdminGetTheme, http.MethodGet, "999999", ""); code != http.StatusNotFound {
-		t.Fatalf("detail: %d %s", code, body)
+	for _, id := range []string{"999999", "abc", "99999999999999999999"} {
+		if code, body := adminCall(t, AdminGetTheme, http.MethodGet, id, ""); code != http.StatusNotFound {
+			t.Fatalf("detail %q: %d %s", id, code, body)
+		}
 	}
 }
 
@@ -113,9 +115,11 @@ func TestMoveFramesToUnknownTemaIsRejected(t *testing.T) {
 	seedFramesInTemas(t)
 	before := listTemas(t)
 
-	code, body := moveFrames(t, "999999", `{"frameIds":["frame-u-on"]}`)
-	if code != http.StatusNotFound {
-		t.Fatalf("pindah ke tema tak dikenal: %d %s", code, body)
+	for _, id := range []string{"999999", "abc"} {
+		code, body := moveFrames(t, id, `{"frameIds":["frame-u-on"]}`)
+		if code != http.StatusNotFound {
+			t.Fatalf("pindah ke tema tak dikenal %q: %d %s", id, code, body)
+		}
 	}
 	if after := listTemas(t); !reflect.DeepEqual(after, before) {
 		t.Fatalf("tema berubah: %+v", after)

@@ -164,11 +164,13 @@ func TestUpdateUnknownTemaIsNotFound(t *testing.T) {
 	isolatedDB(t)
 	seedFramesInTemas(t)
 
-	if code, body := adminCall(t, AdminUpdateTheme, http.MethodPatch, "999999", `{"isActive":true}`); code != http.StatusNotFound {
-		t.Fatalf("update: %d %s", code, body)
-	}
-	if code, body := adminCall(t, AdminDeleteTheme, http.MethodDelete, "999999", ""); code != http.StatusNotFound {
-		t.Fatalf("delete: %d %s", code, body)
+	for _, id := range []string{"999999", "abc"} {
+		if code, body := adminCall(t, AdminUpdateTheme, http.MethodPatch, id, `{"isActive":true}`); code != http.StatusNotFound {
+			t.Fatalf("update %q: %d %s", id, code, body)
+		}
+		if code, body := adminCall(t, AdminDeleteTheme, http.MethodDelete, id, ""); code != http.StatusNotFound {
+			t.Fatalf("delete %q: %d %s", id, code, body)
+		}
 	}
 }
 
