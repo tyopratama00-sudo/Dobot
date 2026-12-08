@@ -191,8 +191,8 @@ func applyCompatibilityMigrations(db *DBWrapper) error {
 		`ALTER TABLE frames ADD COLUMN IF NOT EXISTS file_size TEXT NOT NULL DEFAULT ''`,
 		`UPDATE frames SET frame_code = id WHERE frame_code = ''`,
 
-		// Kategori frame kini 'Personal' (1-4 orang) / 'Group'. WHERE dibatasi ke
-		// kategori lama → idempoten, tidak menimpa pilihan admin.
+		// Kategori frame hanya 'Personal' / 'Group' (definisi di GLOSSARY.md).
+		// WHERE dibatasi ke kategori lama → idempoten, tidak menimpa pilihan admin.
 		`ALTER TABLE frames ALTER COLUMN category SET DEFAULT 'Personal'`,
 		`UPDATE frames SET category = 'Personal' WHERE category NOT IN ('Personal', 'Group')`,
 
@@ -272,6 +272,9 @@ func applyCompatibilityMigrations(db *DBWrapper) error {
 	if err := migrateFrameThemes(db); err != nil {
 		return err
 	}
+	if err := relabelFrameCategoriesOnce(db); err != nil {
+		return err
+	}
 	if err := seedAudioScripts(db); err != nil {
 		return err
 	}
@@ -287,6 +290,34 @@ func applyCompatibilityMigrations(db *DBWrapper) error {
 		return err
 	}
 
+	return nil
+}
+
+// relabelFrameCategoriesOnce memberi label ulang Kategori semua frame dari
+// jumlah slot: 1–2 slot = Group, 3+ slot = Personal (GLOSSARY.md: Kategori).
+// Hanya sekali per database, dijaga penanda frame_category_relabel_v1 di
+// seed_flags: sesudahnya Kategori dipilih admin dan tidak ditimpa saat restart.
+// Penanda dan label ulang ada di satu statement, jadi keduanya jalan bersama.
+// Frame tanpa slot tidak diubah.
+func relabelFrameCategoriesOnce(db *DBWrapper) error {
+	statements := []string{
+		`CREATE TABLE IF NOT EXISTS seed_flags (
+			key        TEXT PRIMARY KEY,
+			applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+		)`,
+		`WITH flag AS (
+			INSERT INTO seed_flags (key) VALUES ('frame_category_relabel_v1')
+			ON CONFLICT (key) DO NOTHING
+			RETURNING key
+		)
+		UPDATE frames SET category = CASE WHEN photo_slots >= 3 THEN 'Personal' ELSE 'Group' END
+		WHERE photo_slots >= 1 AND EXISTS (SELECT 1 FROM flag)`,
+	}
+	for _, statement := range statements {
+		if _, err := db.inner.Exec(statement); err != nil {
+			return fmt.Errorf("relabel frame categories: %w", err)
+		}
+	}
 	return nil
 }
 
