@@ -124,6 +124,18 @@ export function Frames() {
   );
 }
 
+// Kategori dari jumlah slot (GLOSSARY.md): 1–2 slot = Group, 3+ = Personal.
+// undefined kalau JSON slot belum valid atau masih kosong.
+function categoryForSlots(slotsJSON: string): string | undefined {
+  try {
+    const slots = JSON.parse(slotsJSON);
+    if (!Array.isArray(slots) || slots.length === 0) return undefined;
+    return slots.length >= 3 ? 'Personal' : 'Group';
+  } catch {
+    return undefined;
+  }
+}
+
 function FrameForm({ fr, onClose, onSaved }: { fr: Frame | null; onClose: () => void; onSaved: () => Promise<unknown> }) {
   const [v, setV] = useState({
     name: fr?.name ?? '',
@@ -136,7 +148,14 @@ function FrameForm({ fr, onClose, onSaved }: { fr: Frame | null; onClose: () => 
   });
   const [file, setFile] = useState<File | null>(null);
   const [saving, setSaving] = useState(false);
+  // Frame baru: Kategori ikut jumlah slot sampai admin memilih sendiri.
+  // Frame lama: Kategori yang tersimpan sudah pilihan admin.
+  const [categoryPicked, setCategoryPicked] = useState(fr !== null);
   const set = (o: Partial<typeof v>) => setV((x) => ({ ...x, ...o }));
+  const setSlots = (slots: string) => {
+    const category = categoryPicked ? undefined : categoryForSlots(slots);
+    set(category ? { slots, category } : { slots });
+  };
   let slotsOk = true;
   try {
     slotsOk = Array.isArray(JSON.parse(v.slots));
@@ -172,9 +191,15 @@ function FrameForm({ fr, onClose, onSaved }: { fr: Frame | null; onClose: () => 
           </label>
           <label className="f">
             Kategori
-            <select value={v.category} onChange={(e) => set({ category: e.target.value })}>
-              <option value="Personal">Personal (1–4 orang)</option>
-              <option value="Group">Group</option>
+            <select
+              value={v.category}
+              onChange={(e) => {
+                setCategoryPicked(true);
+                set({ category: e.target.value });
+              }}
+            >
+              <option value="Personal">Personal (3+ slot kecil)</option>
+              <option value="Group">Group (1–2 slot besar)</option>
             </select>
           </label>
           <label className="f">
@@ -204,7 +229,7 @@ function FrameForm({ fr, onClose, onSaved }: { fr: Frame | null; onClose: () => 
         {/* ponytail: slot diedit sebagai JSON [{x,y,width,height}]; editor visual drag-drop kalau admin sering bikin frame. */}
         <label className="f">
           Slot foto (JSON: x, y, width, height per slot)
-          <textarea value={v.slots} onChange={(e) => set({ slots: e.target.value })} style={{ minHeight: 160 }} />
+          <textarea value={v.slots} onChange={(e) => setSlots(e.target.value)} style={{ minHeight: 160 }} />
           {slotsOk ? null : <span className="chip err">JSON slot tidak valid</span>}
         </label>
         <div className="btns">
