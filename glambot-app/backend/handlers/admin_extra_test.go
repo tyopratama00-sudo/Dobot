@@ -56,17 +56,8 @@ func TestSessionDisplayDefaultsMatchBooth(t *testing.T) {
 // PATCH sesi/tampilan tersimpan, nilai invalid ditolak, reset per grup tidak
 // menyentuh grup lain.
 func TestSessionDisplaySettingsRoundTrip(t *testing.T) {
-	testDB(t)
-	keys := []string{"ready_seconds", "retake_limit", "max_quantity", "brand_label", "welcome_chip", "warning_seconds"}
-	saved, err := readAppSettings(keys...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		deleteAppSettings(keys...)
-		upsertAppSettings(saved)
-	})
-	call := func(method, url, body string) (int, timerConfig) {
+	isolatedDB(t)
+	call :=func(method, url, body string) (int, timerConfig) {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(method, url, strings.NewReader(body))
 		if method == http.MethodPatch {
@@ -122,7 +113,7 @@ func TestRobotDefaultsMatchDobotEnv(t *testing.T) {
 	}
 }
 
-// srcRoot = glambot-app, independen dari os.Chdir di testDB.
+// srcRoot = glambot-app, independen dari direktori kerja tes.
 func srcRoot(t *testing.T) string {
 	_, file, _, _ := runtime.Caller(0)
 	return filepath.Join(filepath.Dir(file), "..", "..")
@@ -136,17 +127,14 @@ func TestDateRange(t *testing.T) {
 	}
 }
 
-// Ganti password lalu dicoba login dengan password baru; hash asli dikembalikan.
+// Ganti password lalu cek hash baru tersimpan.
 func TestChangePassword(t *testing.T) {
-	testDB(t)
-	var (
-		id          int64
-		email, hash string
-	)
-	if err := database.DB.QueryRow(`SELECT id, email, password_hash FROM admins ORDER BY id LIMIT 1`).Scan(&id, &email, &hash); err != nil {
-		t.Skipf("no admin: %v", err)
+	isolatedDB(t)
+	const email = "admin@test.local"
+	var id int64
+	if err := database.DB.QueryRow(`INSERT INTO admins (email, password_hash) VALUES (?, 'x') RETURNING id`, email).Scan(&id); err != nil {
+		t.Fatal(err)
 	}
-	t.Cleanup(func() { database.DB.Exec(`UPDATE admins SET password_hash = ? WHERE id = ?`, hash, id) })
 	tok, _ := auth.GenerateToken(id, email)
 
 	change := func(body string) int {

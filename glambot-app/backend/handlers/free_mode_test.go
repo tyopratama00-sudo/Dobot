@@ -3,40 +3,15 @@ package handlers
 import (
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
-	"sync"
 	"testing"
 
-	"photobooth/config"
 	"photobooth/database"
 )
 
-var (
-	dbOnce sync.Once
-	dbErr  error
-)
-
-// testDB: Postgres dari backend/.env, skip kalau tidak ada.
-func testDB(t *testing.T) {
-	dbOnce.Do(func() {
-		if dbErr = os.Chdir(".."); dbErr != nil { // .env ada di root backend
-			return
-		}
-		config.Load()
-		dbErr = database.Init(config.App.DatabaseURL)
-	})
-	if dbErr != nil {
-		t.Skipf("no DB: %v", dbErr)
-	}
-}
-
-// Skip kalau sudah Mode Gratis.
+// Mode Gratis menolkan semua harga paket lalu mengembalikannya persis.
 func TestFreeModeRoundTrip(t *testing.T) {
-	testDB(t)
-	if cfg, _ := loadTimerConfig(); cfg.FreeMode {
-		t.Skip("booth already in free mode")
-	}
+	isolatedDB(t)
 
 	prices := func() string {
 		var s string
@@ -53,6 +28,11 @@ func TestFreeModeRoundTrip(t *testing.T) {
 		}
 	}
 
+	var priced int
+	database.DB.QueryRow(`SELECT COUNT(*) FROM packages WHERE base_price <> 0`).Scan(&priced)
+	if priced == 0 {
+		t.Fatal("seed has no priced packages; test would prove nothing")
+	}
 	before := prices()
 	set("true")
 	set("true") // idempotent: backup tidak tertimpa harga 0
