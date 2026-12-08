@@ -345,6 +345,8 @@ func TestEmailFotoSenderNameComesFromSMTPFromName(t *testing.T) {
 func TestEmailFotoEmailChangedWhilePendingGoesToTheNewAddress(t *testing.T) {
 	fake := emailFotoEnv(t)
 	id := readySession(t)
+	// Mengubah Registrasi dicek terhadap jam sungguhan, bukan t0.
+	mustExec(t, `UPDATE sessions SET expires_at = ? WHERE id = ?`, time.Now().Add(72*time.Hour), id)
 	if code, _, msg := saveRegistration(t, id, "Rina Putri", "rina.putri@yahoo.com"); code != 200 {
 		t.Fatalf("update: %d %s", code, msg)
 	}
@@ -358,16 +360,22 @@ func TestEmailFotoEmailChangedWhilePendingGoesToTheNewAddress(t *testing.T) {
 func TestEmailFotoEmailChangedAfterSendingQueuesANewSend(t *testing.T) {
 	fake := emailFotoEnv(t)
 	id := readySession(t)
+	// Mengubah Registrasi dicek terhadap jam sungguhan, bukan t0.
+	mustExec(t, `UPDATE sessions SET expires_at = ? WHERE id = ?`, time.Now().Add(72*time.Hour), id)
 	RunEmailFotoDispatch(t0.Add(6 * time.Minute))
 
 	// Alamat yang sama disimpan ulang: tidak ada kiriman baru.
-	saveRegistration(t, id, "Rina Putri", "rina@gmail.com")
+	if code, _, msg := saveRegistration(t, id, "Rina Putri", "rina@gmail.com"); code != 200 {
+		t.Fatalf("resave: %d %s", code, msg)
+	}
 	RunEmailFotoDispatch(t0.Add(7 * time.Minute))
 	if len(fake.Sent()) != 1 {
 		t.Fatalf("same address re-sent: %d", len(fake.Sent()))
 	}
 
-	saveRegistration(t, id, "Rina Putri", "rina.putri@yahoo.com")
+	if code, _, msg := saveRegistration(t, id, "Rina Putri", "rina.putri@yahoo.com"); code != 200 {
+		t.Fatalf("update: %d %s", code, msg)
+	}
 	if d := delivery(t, id); d.Status != "pending" || d.Attempts != 0 || d.Recipient != "rina.putri@yahoo.com" {
 		t.Fatalf("not requeued: %+v", d)
 	}
