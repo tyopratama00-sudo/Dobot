@@ -10,6 +10,7 @@ import { Packages } from './pages/Packages';
 import { Reports } from './pages/Reports';
 import { Sessions } from './pages/Sessions';
 import { Settings } from './pages/Settings';
+import { Themes } from './pages/Themes';
 import { Vouchers } from './pages/Vouchers';
 import { Toasts } from './ui';
 
@@ -73,6 +74,7 @@ const NAV: [string, string][] = [
   ['/sesi', 'Sesi'],
   ['/paket', 'Paket'],
   ['/frame', 'Frame'],
+  ['/tema', 'Tema'],
   ['/voucher', 'Voucher'],
   ['/audio', 'Audio'],
   ['/pengaturan', 'Pengaturan'],
@@ -91,6 +93,8 @@ function Page({ route, user }: { route: string; user: string }) {
       return <Packages />;
     case 'frame':
       return <Frames />;
+    case 'tema':
+      return <Themes />;
     case 'voucher':
       return <Vouchers />;
     case 'audio':
