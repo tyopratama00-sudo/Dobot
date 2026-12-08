@@ -31,6 +31,16 @@ gofmt_clean() {
 	return 1
 }
 
+# Tes hanya boleh memakai database lewat dbtest.Schema; config.Load() dan
+# DatabaseURL menunjuk database booth asli dari backend/.env.
+no_real_db_tests() {
+	hits=$(grep -rnE 'config\.Load\(|DatabaseURL' --include='*_test.go' "$app/backend" | grep -v '/node_modules/')
+	[ -z "$hits" ] && return 0
+	echo "Tes menyentuh database dari backend/.env; pakai isolatedDB/freshDB:"
+	echo "$hits"
+	return 1
+}
+
 go_build() { (cd "$app/backend" && go build ./... && go vet ./...); }
 go_test() { "$app/backend/scripts/test.sh"; }
 # Prisma client di-generate dulu: worktree baru atau npm ci --ignore-scripts belum punya.
@@ -38,6 +48,7 @@ ts_check() { (cd "$app/frontend" && npm run -s db:generate >/dev/null && npx tsc
 ts_unit() { (cd "$app/frontend" && npx vitest run --project unit); }
 
 run "gofmt" gofmt_clean
+run "tes tanpa database asli" no_real_db_tests
 run "go build + vet" go_build
 [ "$fast" = 1 ] || run "go test (photobooth_test)" go_test
 run "typecheck frontend" ts_check

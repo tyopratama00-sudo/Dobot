@@ -11,7 +11,7 @@ import (
 
 // Dua Tema: "Umum" aktif dan "Natal" nonaktif, masing-masing dengan satu frame
 // aktif dan satu frame yang dimatikan sendiri.
-func seedFramesInTemas(t *testing.T) {
+func seedFramesInThemes(t *testing.T) {
 	t.Helper()
 	mustExec(t, `DELETE FROM frames`)
 	mustExec(t, `INSERT INTO themes (name, is_active) VALUES ('Natal', 0)`)
@@ -29,7 +29,7 @@ func seedFramesInTemas(t *testing.T) {
 	}
 }
 
-func setTemaActive(t *testing.T, name string, active int) {
+func setThemeActive(t *testing.T, name string, active int) {
 	t.Helper()
 	mustExec(t, `UPDATE themes SET is_active = ? WHERE name = ?`, active, name)
 }
@@ -58,23 +58,23 @@ func boothFrameIDs(t *testing.T) []string {
 
 func TestBoothListsOnlyActiveFramesOfActiveTema(t *testing.T) {
 	isolatedDB(t)
-	seedFramesInTemas(t)
+	seedFramesInThemes(t)
 
 	if got := boothFrameIDs(t); !reflect.DeepEqual(got, []string{"frame-u-on"}) {
 		t.Fatalf("booth frames = %v, mau [frame-u-on]", got)
 	}
 
-	setTemaActive(t, "Natal", 1)
+	setThemeActive(t, "Natal", 1)
 	if got := boothFrameIDs(t); !reflect.DeepEqual(got, []string{"frame-n-on", "frame-u-on"}) {
 		t.Fatalf("Natal dinyalakan: booth frames = %v", got)
 	}
 
 	// Mematikan lalu menyalakan Tema tidak menyalakan frame yang dimatikan sendiri.
-	setTemaActive(t, "Umum", 0)
+	setThemeActive(t, "Umum", 0)
 	if got := boothFrameIDs(t); !reflect.DeepEqual(got, []string{"frame-n-on"}) {
 		t.Fatalf("Umum dimatikan: booth frames = %v", got)
 	}
-	setTemaActive(t, "Umum", 1)
+	setThemeActive(t, "Umum", 1)
 	if got := boothFrameIDs(t); !reflect.DeepEqual(got, []string{"frame-n-on", "frame-u-on"}) {
 		t.Fatalf("Umum dinyalakan lagi: booth frames = %v", got)
 	}
@@ -83,7 +83,7 @@ func TestBoothListsOnlyActiveFramesOfActiveTema(t *testing.T) {
 // Respons booth tidak berubah bentuk: tidak ada data Tema yang dikirim.
 func TestBoothFrameResponseHasNoTema(t *testing.T) {
 	isolatedDB(t)
-	seedFramesInTemas(t)
+	seedFramesInThemes(t)
 
 	w := httptest.NewRecorder()
 	GetFrames(w, httptest.NewRequest(http.MethodGet, "/api/frames", nil))
@@ -111,7 +111,7 @@ func TestBoothFrameResponseHasNoTema(t *testing.T) {
 
 func TestActiveFrameCountsFollowBoothRule(t *testing.T) {
 	isolatedDB(t)
-	seedFramesInTemas(t)
+	seedFramesInThemes(t)
 
 	w := httptest.NewRecorder()
 	AdminFrameStats(w, httptest.NewRequest(http.MethodGet, "/api/admin/frames/stats", nil))

@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-type temaRow struct {
+type themeRow struct {
 	ID               int64  `json:"id"`
 	Name             string `json:"name"`
 	IsActive         bool   `json:"is_active"`
@@ -17,40 +17,37 @@ type temaRow struct {
 	ActiveFrameCount int    `json:"active_frame_count"`
 }
 
-func listTemas(t *testing.T) map[string]temaRow {
+func listThemesViaAPI(t *testing.T) map[string]themeRow {
 	t.Helper()
 	code, body := adminCall(t, AdminListThemes, http.MethodGet, "", "")
 	if code != http.StatusOK {
 		t.Fatalf("list: %d %s", code, body)
 	}
 	var res struct {
-		Data []temaRow `json:"data"`
+		Data []themeRow `json:"data"`
 	}
 	if err := json.Unmarshal(body, &res); err != nil {
 		t.Fatal(err)
 	}
-	m := map[string]temaRow{}
+	m := map[string]themeRow{}
 	for _, r := range res.Data {
 		m[r.Name] = r
 	}
 	return m
 }
 
-func temaID(t *testing.T, name string) string {
+// themeIDStr: id Tema sebagai string, untuk parameter URL.
+func themeIDStr(t *testing.T, name string) string {
 	t.Helper()
-	r, ok := listTemas(t)[name]
-	if !ok {
-		t.Fatalf("tema %q tidak ada", name)
-	}
-	return strconv.FormatInt(r.ID, 10)
+	return strconv.FormatInt(themeIDByName(t, name), 10)
 }
 
 func TestTemaListShowsStatusAndFrameCounts(t *testing.T) {
 	isolatedDB(t)
-	seedFramesInTemas(t)
+	seedFramesInThemes(t)
 
-	got := listTemas(t)
-	want := map[string]temaRow{
+	got := listThemesViaAPI(t)
+	want := map[string]themeRow{
 		"Umum":  {Name: "Umum", IsActive: true, FrameCount: 2, ActiveFrameCount: 1},
 		"Natal": {Name: "Natal", IsActive: false, FrameCount: 2, ActiveFrameCount: 1},
 	}
@@ -65,27 +62,27 @@ func TestTemaListShowsStatusAndFrameCounts(t *testing.T) {
 
 func TestCreateTemaStartsInactiveAndEmpty(t *testing.T) {
 	isolatedDB(t)
-	seedFramesInTemas(t)
+	seedFramesInThemes(t)
 
 	code, body := adminCall(t, AdminCreateTheme, http.MethodPost, "", `{"name":"  Valentine  "}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %s", code, body)
 	}
-	var created temaRow
+	var created themeRow
 	if err := json.Unmarshal(body, &created); err != nil {
 		t.Fatal(err)
 	}
 	if created.ID == 0 || created.Name != "Valentine" || created.IsActive || created.FrameCount != 0 {
 		t.Fatalf("tema baru = %+v", created)
 	}
-	if r := listTemas(t)["Valentine"]; r.IsActive || r.FrameCount != 0 || r.ActiveFrameCount != 0 {
+	if r := listThemesViaAPI(t)["Valentine"]; r.IsActive || r.FrameCount != 0 || r.ActiveFrameCount != 0 {
 		t.Fatalf("di daftar = %+v", r)
 	}
 }
 
 func TestCreateTemaRejectsEmptyOrTakenName(t *testing.T) {
 	isolatedDB(t)
-	seedFramesInTemas(t)
+	seedFramesInThemes(t)
 
 	for _, body := range []string{`{"name":""}`, `{"name":"   "}`, `{"name":"natal"}`, `{"name":"UMUM"}`} {
 		code, res := adminCall(t, AdminCreateTheme, http.MethodPost, "", body)
@@ -93,15 +90,15 @@ func TestCreateTemaRejectsEmptyOrTakenName(t *testing.T) {
 			t.Errorf("%s: status %d %s, mau ditolak", body, code, res)
 		}
 	}
-	if n := len(listTemas(t)); n != 2 {
+	if n := len(listThemesViaAPI(t)); n != 2 {
 		t.Errorf("jumlah tema = %d, mau 2", n)
 	}
 }
 
 func TestRenameTemaRejectsNameOfAnotherTemaAndKeepsFrames(t *testing.T) {
 	isolatedDB(t)
-	seedFramesInTemas(t)
-	natal := temaID(t, "Natal")
+	seedFramesInThemes(t)
+	natal := themeIDStr(t, "Natal")
 
 	code, body := adminCall(t, AdminUpdateTheme, http.MethodPatch, natal, `{"name":"umum"}`)
 	if code != http.StatusConflict {
@@ -121,7 +118,7 @@ func TestRenameTemaRejectsNameOfAnotherTemaAndKeepsFrames(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("rename: %d %s", code, body)
 	}
-	got := listTemas(t)
+	got := listThemesViaAPI(t)
 	if r := got["Natal & Tahun Baru"]; r.FrameCount != 2 || r.ActiveFrameCount != 1 || r.IsActive {
 		t.Fatalf("setelah rename = %+v", r)
 	}
@@ -132,14 +129,14 @@ func TestRenameTemaRejectsNameOfAnotherTemaAndKeepsFrames(t *testing.T) {
 
 func TestToggleTemaChangesBoothWithoutTouchingFrames(t *testing.T) {
 	isolatedDB(t)
-	seedFramesInTemas(t)
-	natal := temaID(t, "Natal")
+	seedFramesInThemes(t)
+	natal := themeIDStr(t, "Natal")
 
 	code, body := adminCall(t, AdminUpdateTheme, http.MethodPatch, natal, `{"isActive":true}`)
 	if code != http.StatusOK {
 		t.Fatalf("nyalakan: %d %s", code, body)
 	}
-	var res temaRow
+	var res themeRow
 	if err := json.Unmarshal(body, &res); err != nil {
 		t.Fatal(err)
 	}
@@ -155,14 +152,14 @@ func TestToggleTemaChangesBoothWithoutTouchingFrames(t *testing.T) {
 		t.Fatalf("booth setelah Natal dimatikan = %v", got)
 	}
 	// Status aktif frame tidak ikut berubah.
-	if r := listTemas(t)["Natal"]; r.ActiveFrameCount != 1 || r.FrameCount != 2 {
+	if r := listThemesViaAPI(t)["Natal"]; r.ActiveFrameCount != 1 || r.FrameCount != 2 {
 		t.Fatalf("frame Natal = %+v", r)
 	}
 }
 
 func TestUpdateUnknownTemaIsNotFound(t *testing.T) {
 	isolatedDB(t)
-	seedFramesInTemas(t)
+	seedFramesInThemes(t)
 
 	for _, id := range []string{"999999", "abc"} {
 		if code, body := adminCall(t, AdminUpdateTheme, http.MethodPatch, id, `{"isActive":true}`); code != http.StatusNotFound {
@@ -176,9 +173,9 @@ func TestUpdateUnknownTemaIsNotFound(t *testing.T) {
 
 func TestDeleteTemaWithFramesIsRejectedWithCount(t *testing.T) {
 	isolatedDB(t)
-	seedFramesInTemas(t)
+	seedFramesInThemes(t)
 
-	code, body := adminCall(t, AdminDeleteTheme, http.MethodDelete, temaID(t, "Natal"), "")
+	code, body := adminCall(t, AdminDeleteTheme, http.MethodDelete, themeIDStr(t, "Natal"), "")
 	if code != http.StatusConflict {
 		t.Fatalf("hapus tema berisi: %d %s", code, body)
 	}
@@ -189,21 +186,21 @@ func TestDeleteTemaWithFramesIsRejectedWithCount(t *testing.T) {
 	if !strings.Contains(res.Error, "2 frame") {
 		t.Errorf("pesan = %q, mau menyebut 2 frame", res.Error)
 	}
-	if _, ok := listTemas(t)["Natal"]; !ok {
+	if _, ok := listThemesViaAPI(t)["Natal"]; !ok {
 		t.Fatal("tema berisi ikut terhapus")
 	}
 }
 
 func TestDeleteEmptyTema(t *testing.T) {
 	isolatedDB(t)
-	seedFramesInTemas(t)
+	seedFramesInThemes(t)
 	mustExec(t, `INSERT INTO themes (name) VALUES ('Kosong')`)
 
-	code, body := adminCall(t, AdminDeleteTheme, http.MethodDelete, temaID(t, "Kosong"), "")
+	code, body := adminCall(t, AdminDeleteTheme, http.MethodDelete, themeIDStr(t, "Kosong"), "")
 	if code != http.StatusOK {
 		t.Fatalf("hapus tema kosong: %d %s", code, body)
 	}
-	if _, ok := listTemas(t)["Kosong"]; ok {
+	if _, ok := listThemesViaAPI(t)["Kosong"]; ok {
 		t.Fatal("tema kosong masih ada")
 	}
 }

@@ -17,21 +17,21 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-type adminFrameTema struct {
+type adminFrameTheme struct {
 	ID       int64  `json:"id"`
 	Name     string `json:"name"`
 	IsActive bool   `json:"is_active"`
 }
 
 type adminFrameRow struct {
-	ID     string         `json:"id"`
-	Status string         `json:"status"`
-	Theme  adminFrameTema `json:"theme"`
+	ID     string          `json:"id"`
+	Status string          `json:"status"`
+	Theme  adminFrameTheme `json:"theme"`
 }
 
 type adminFrameList struct {
-	Data   []adminFrameRow  `json:"data"`
-	Themes []adminFrameTema `json:"themes"`
+	Data   []adminFrameRow   `json:"data"`
+	Themes []adminFrameTheme `json:"themes"`
 }
 
 func adminListFrames(t *testing.T, query string) adminFrameList {
@@ -56,7 +56,7 @@ func (l adminFrameList) ids() []string {
 	return ids
 }
 
-func temaIDOf(t *testing.T, name string) int64 {
+func themeIDByName(t *testing.T, name string) int64 {
 	t.Helper()
 	var id int64
 	if err := database.DB.QueryRow(`SELECT id FROM themes WHERE name = ?`, name).Scan(&id); err != nil {
@@ -67,15 +67,15 @@ func temaIDOf(t *testing.T, name string) int64 {
 
 func TestAdminFrameListIncludesTemaOfEachFrame(t *testing.T) {
 	isolatedDB(t)
-	seedFramesInTemas(t)
+	seedFramesInThemes(t)
 
-	got := map[string]adminFrameTema{}
+	got := map[string]adminFrameTheme{}
 	for _, f := range adminListFrames(t, "").Data {
 		got[f.ID] = f.Theme
 	}
-	umum := adminFrameTema{ID: temaIDOf(t, "Umum"), Name: "Umum", IsActive: true}
-	natal := adminFrameTema{ID: temaIDOf(t, "Natal"), Name: "Natal", IsActive: false}
-	want := map[string]adminFrameTema{
+	umum := adminFrameTheme{ID: themeIDByName(t, "Umum"), Name: "Umum", IsActive: true}
+	natal := adminFrameTheme{ID: themeIDByName(t, "Natal"), Name: "Natal", IsActive: false}
+	want := map[string]adminFrameTheme{
 		"frame-u-on": umum, "frame-u-off": umum,
 		"frame-n-on": natal, "frame-n-off": natal,
 	}
@@ -86,10 +86,10 @@ func TestAdminFrameListIncludesTemaOfEachFrame(t *testing.T) {
 
 func TestAdminFrameListFiltersByTemaAndKategori(t *testing.T) {
 	isolatedDB(t)
-	seedFramesInTemas(t)
+	seedFramesInThemes(t)
 	mustExec(t, `UPDATE frames SET category = 'Group' WHERE id IN ('frame-u-on', 'frame-n-off')`)
 	mustExec(t, `UPDATE frames SET category = 'Personal' WHERE id IN ('frame-u-off', 'frame-n-on')`)
-	natal := strconv.FormatInt(temaIDOf(t, "Natal"), 10)
+	natal := strconv.FormatInt(themeIDByName(t, "Natal"), 10)
 
 	if got := adminListFrames(t, "theme="+natal+"&sortBy=name&sortOrder=asc").ids(); !reflect.DeepEqual(got, []string{"frame-n-off", "frame-n-on"}) {
 		t.Errorf("filter Tema Natal = %v", got)
@@ -108,7 +108,7 @@ func TestAdminFrameListFiltersByTemaAndKategori(t *testing.T) {
 // tetap terhitung "Aktif".
 func TestAdminFrameListStatusFilterUsesFrameStatus(t *testing.T) {
 	isolatedDB(t)
-	seedFramesInTemas(t)
+	seedFramesInThemes(t)
 
 	got := adminListFrames(t, "status=active&sortBy=name&sortOrder=asc").ids()
 	if !reflect.DeepEqual(got, []string{"frame-n-on", "frame-u-on"}) {
@@ -118,7 +118,7 @@ func TestAdminFrameListStatusFilterUsesFrameStatus(t *testing.T) {
 
 func TestAdminFrameListSortsByTema(t *testing.T) {
 	isolatedDB(t)
-	seedFramesInTemas(t)
+	seedFramesInThemes(t)
 	// Nama Tema dibalik dari urutan nama frame supaya urutan Tema terlihat.
 	mustExec(t, `UPDATE themes SET name = 'Zebra' WHERE name = 'Natal'`)
 
@@ -136,14 +136,14 @@ func TestAdminFrameListSortsByTema(t *testing.T) {
 // isian Tema di form, termasuk Tema yang belum berisi frame.
 func TestAdminFrameListCarriesAllTemas(t *testing.T) {
 	isolatedDB(t)
-	seedFramesInTemas(t)
+	seedFramesInThemes(t)
 	mustExec(t, `INSERT INTO themes (name, is_active) VALUES ('Valentine', 0)`)
 
-	got := adminListFrames(t, "theme="+strconv.FormatInt(temaIDOf(t, "Natal"), 10)).Themes
-	want := []adminFrameTema{
-		{ID: temaIDOf(t, "Natal"), Name: "Natal", IsActive: false},
-		{ID: temaIDOf(t, "Umum"), Name: "Umum", IsActive: true},
-		{ID: temaIDOf(t, "Valentine"), Name: "Valentine", IsActive: false},
+	got := adminListFrames(t, "theme="+strconv.FormatInt(themeIDByName(t, "Natal"), 10)).Themes
+	want := []adminFrameTheme{
+		{ID: themeIDByName(t, "Natal"), Name: "Natal", IsActive: false},
+		{ID: themeIDByName(t, "Umum"), Name: "Umum", IsActive: true},
+		{ID: themeIDByName(t, "Valentine"), Name: "Valentine", IsActive: false},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("themes = %+v, mau %+v", got, want)
@@ -171,7 +171,7 @@ func frameCount(t *testing.T) int {
 
 func TestUploadFrameRequiresExistingTema(t *testing.T) {
 	isolatedDB(t)
-	seedFramesInTemas(t)
+	seedFramesInThemes(t)
 
 	for name, fields := range map[string]map[string]string{
 		"tanpa Tema":       {},
@@ -190,8 +190,8 @@ func TestUploadFrameRequiresExistingTema(t *testing.T) {
 
 func TestUploadFrameGoesIntoChosenTema(t *testing.T) {
 	isolatedDB(t)
-	seedFramesInTemas(t)
-	natal := temaIDOf(t, "Natal")
+	seedFramesInThemes(t)
+	natal := themeIDByName(t, "Natal")
 
 	w := uploadFrame(t, map[string]string{"theme_id": strconv.FormatInt(natal, 10)})
 	if w.Code != http.StatusOK {
@@ -232,7 +232,7 @@ func editFrame(t *testing.T, id string, fields map[string]string) *httptest.Resp
 	return w
 }
 
-func frameTemaName(t *testing.T, frameID string) string {
+func frameThemeName(t *testing.T, frameID string) string {
 	t.Helper()
 	for _, f := range adminListFrames(t, "limit=100").Data {
 		if f.ID == frameID {
@@ -245,13 +245,13 @@ func frameTemaName(t *testing.T, frameID string) string {
 
 func TestEditFrameChangesTema(t *testing.T) {
 	isolatedDB(t)
-	seedFramesInTemas(t)
+	seedFramesInThemes(t)
 
-	w := editFrame(t, "frame-u-on", map[string]string{"theme_id": strconv.FormatInt(temaIDOf(t, "Natal"), 10)})
+	w := editFrame(t, "frame-u-on", map[string]string{"theme_id": strconv.FormatInt(themeIDByName(t, "Natal"), 10)})
 	if w.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", w.Code, w.Body)
 	}
-	if got := frameTemaName(t, "frame-u-on"); got != "Natal" {
+	if got := frameThemeName(t, "frame-u-on"); got != "Natal" {
 		t.Errorf("tema = %q, mau Natal", got)
 	}
 
@@ -259,14 +259,14 @@ func TestEditFrameChangesTema(t *testing.T) {
 	if w := editFrame(t, "frame-u-on", map[string]string{"name": "Ganti nama"}); w.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", w.Code, w.Body)
 	}
-	if got := frameTemaName(t, "frame-u-on"); got != "Natal" {
+	if got := frameThemeName(t, "frame-u-on"); got != "Natal" {
 		t.Errorf("tema sesudah ganti nama = %q, mau tetap Natal", got)
 	}
 }
 
 func TestEditFrameRejectsUnknownTema(t *testing.T) {
 	isolatedDB(t)
-	seedFramesInTemas(t)
+	seedFramesInThemes(t)
 
 	for _, tema := range []string{"999999", "Natal", ""} {
 		w := editFrame(t, "frame-u-on", map[string]string{"theme_id": tema, "name": "Jangan berubah"})

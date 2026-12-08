@@ -17,7 +17,7 @@ func runSeed(t *testing.T, file string) {
 	}
 }
 
-func countFramesInTema(t *testing.T, tema string) int {
+func countFramesInTheme(t *testing.T, tema string) int {
 	t.Helper()
 	var n int
 	if err := DB.QueryRow(`SELECT COUNT(*) FROM frames f JOIN themes t ON t.id = f.theme_id WHERE t.name = ?`, tema).Scan(&n); err != nil {
@@ -26,7 +26,7 @@ func countFramesInTema(t *testing.T, tema string) int {
 	return n
 }
 
-func temaActive(t *testing.T, tema string) int {
+func themeActiveByName(t *testing.T, tema string) int {
 	t.Helper()
 	var active int
 	if err := DB.QueryRow(`SELECT is_active FROM themes WHERE name = ?`, tema).Scan(&active); err != nil {
@@ -45,20 +45,20 @@ func TestSeedFilesRunOnEmptyDatabase(t *testing.T) {
 	if err := DB.QueryRow(`SELECT COUNT(*) FROM frames`).Scan(&total); err != nil {
 		t.Fatal(err)
 	}
-	if n := countFramesInTema(t, "Umum"); n != total-7 || n < 100 {
+	if n := countFramesInTheme(t, "Umum"); n != total-7 || n < 100 {
 		t.Errorf("frame di Umum = %d dari %d frame, mau semua kecuali 7 frame Natal", n, total)
 	}
-	if n := countFramesInTema(t, "Natal & Tahun Baru"); n != 7 {
+	if n := countFramesInTheme(t, "Natal & Tahun Baru"); n != 7 {
 		t.Errorf("frame di Natal & Tahun Baru = %d, mau 7", n)
 	}
-	if a := temaActive(t, "Natal & Tahun Baru"); a != 0 {
+	if a := themeActiveByName(t, "Natal & Tahun Baru"); a != 0 {
 		t.Errorf("Tema dari seed bertema harus nonaktif, is_active = %d", a)
 	}
 	restart(t) // migrasi sesudah seed tidak menyalakan Tema seed
-	if a := temaActive(t, "Natal & Tahun Baru"); a != 0 {
+	if a := themeActiveByName(t, "Natal & Tahun Baru"); a != 0 {
 		t.Errorf("restart menyalakan Tema seed")
 	}
-	if a := temaActive(t, "Umum"); a != 1 {
+	if a := themeActiveByName(t, "Umum"); a != 1 {
 		t.Errorf("Umum harus aktif, is_active = %d", a)
 	}
 }
@@ -70,10 +70,10 @@ func TestNatalSeedUsesExistingTemaWithoutChangingItsStatus(t *testing.T) {
 	runSeed(t, "seed_frames_2026-12-natal.sql")
 	runSeed(t, "seed_frames_2026-12-natal.sql") // aman dijalankan ulang
 
-	if n := countFramesInTema(t, "NATAL & tahun baru"); n != 7 {
+	if n := countFramesInTheme(t, "NATAL & tahun baru"); n != 7 {
 		t.Errorf("frame di Tema yang sudah ada = %d, mau 7", n)
 	}
-	if a := temaActive(t, "NATAL & tahun baru"); a != 1 {
+	if a := themeActiveByName(t, "NATAL & tahun baru"); a != 1 {
 		t.Errorf("seed mengubah status Tema yang sudah ada: is_active = %d", a)
 	}
 	var themes int
