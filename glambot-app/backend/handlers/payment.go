@@ -48,7 +48,7 @@ func TestPayment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if session.Status != models.StatusPendingPayment {
-		respondError(w, http.StatusConflict, "Session tidak menunggu pembayaran")
+		respondError(w, http.StatusConflict, msgSessionNotWaiting)
 		return
 	}
 	var txID string
@@ -78,7 +78,7 @@ func TestPayment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if res == sessionstatus.Rejected {
-		respondError(w, http.StatusConflict, "Session tidak menunggu pembayaran")
+		respondError(w, http.StatusConflict, msgSessionNotWaiting)
 		return
 	}
 	if err = tx.Commit(); err != nil {
@@ -103,7 +103,7 @@ func CreatePayment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if session.Status != models.StatusPendingPayment {
-		respondError(w, http.StatusBadRequest, "Session tidak dalam status menunggu pembayaran")
+		respondError(w, http.StatusConflict, msgSessionNotWaiting)
 		return
 	}
 
@@ -111,7 +111,7 @@ func CreatePayment(w http.ResponseWriter, r *http.Request) {
 	if session.FinalPrice <= 0 {
 		freeTx, err := createOrGetFreePaidTransaction(session)
 		if errors.Is(err, errSessionNotWaiting) {
-			respondError(w, http.StatusConflict, "Session tidak dalam status menunggu pembayaran")
+			respondError(w, http.StatusConflict, msgSessionNotWaiting)
 			return
 		}
 		if err != nil {
@@ -410,7 +410,7 @@ func getTransactionByID(id string) (*models.Transaction, error) {
 // (SESSION_EXPIRY_HOURS) supaya foto & link download tidak ikut ke-cleanup tak
 // lama setelah bayar.
 func markSessionPaid(tx *database.TxWrapper, sessionID string, cause sessionstatus.Cause, now time.Time) (sessionstatus.Result, error) {
-	res, err := sessionstatus.Transition(tx, sessionID, models.StatusPaid, cause)
+	res, err := sessionstatus.Transition(tx, sessionID, cause)
 	if err != nil || res != sessionstatus.Changed {
 		return res, err
 	}
@@ -489,6 +489,9 @@ func markTransactionPaid(orderID string) (string, error) {
 // errSessionNotWaiting: sesi sudah tidak Menunggu bayar saat jalur gratis
 // hendak menandainya Lunas (mis. Kedaluwarsa tepat sebelumnya).
 var errSessionNotWaiting = errors.New("sesi tidak menunggu pembayaran")
+
+// msgSessionNotWaiting dibalas (409) setiap kali sesi sudah tidak Menunggu bayar.
+const msgSessionNotWaiting = "Sesi sudah tidak Menunggu bayar"
 
 func createOrGetFreePaidTransaction(session *models.Session) (*models.Transaction, error) {
 	tx, err := database.DB.Begin()

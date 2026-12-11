@@ -11,7 +11,7 @@ import (
 	"photobooth/models"
 )
 
-func setup(t *testing.T) {
+func initStatusTestDB(t *testing.T) {
 	t.Helper()
 	if err := database.Init(dbtest.Schema(t)); err != nil {
 		t.Fatalf("init: %v", err)
@@ -19,7 +19,7 @@ func setup(t *testing.T) {
 	t.Cleanup(database.Close)
 }
 
-func newSession(t *testing.T, id string, status models.SessionStatus) {
+func insertSessionWithStatus(t *testing.T, id string, status models.SessionStatus) {
 	t.Helper()
 	if _, err := database.DB.Exec(`INSERT INTO sessions (id, duration_secs, price, final_price, status, expires_at)
 		VALUES (?, 300, 35000, 35000, ?, ?)`, id, string(status), time.Now().Add(time.Hour)); err != nil {
@@ -27,7 +27,7 @@ func newSession(t *testing.T, id string, status models.SessionStatus) {
 	}
 }
 
-func statusOf(t *testing.T, id string) models.SessionStatus {
+func readSessionStatus(t *testing.T, id string) models.SessionStatus {
 	t.Helper()
 	var s string
 	if err := database.DB.QueryRow(`SELECT status FROM sessions WHERE id = ?`, id).Scan(&s); err != nil {
@@ -36,79 +36,82 @@ func statusOf(t *testing.T, id string) models.SessionStatus {
 	return models.SessionStatus(s)
 }
 
-// TestRulesFromADR0004 mencoba setiap (tujuan, penyebab) dari kelima status.
-// Kolom "boleh" disalin dari tabel di docs/adr/0004; status asal lain harus
-// Rejected, kecuali sesi yang sudah di status tujuan (AlreadyThere).
-func TestRulesFromADR0004(t *testing.T) {
-	setup(t)
+// Setiap penyebab dicoba dari kelima Status sesi. Kolom "to" dan "from"
+// disalin dari kolom Ke dan Dari di tabel docs/adr/0004; status asal lain
+// harus ditolak, kecuali sesi yang sudah di status tujuan (AlreadyThere).
+func TestSessionMovesOnlyBetweenStatusesListedInTheTransitionTable(t *testing.T) {
+	initStatusTestDB(t)
 	const (
-		pending   = models.StatusPendingPayment
-		paid      = models.StatusPaid
-		shooting  = models.StatusShooting
-		completed = models.StatusCompleted
-		expired   = models.StatusExpired
+		menungguBayar = models.StatusPendingPayment
+		lunas         = models.StatusPaid
+		memotret      = models.StatusShooting
+		selesai       = models.StatusCompleted
+		kedaluwarsa   = models.StatusExpired
 	)
-	all := []models.SessionStatus{pending, paid, shooting, completed, expired}
+	all := []models.SessionStatus{menungguBayar, lunas, memotret, selesai, kedaluwarsa}
 	cases := []struct {
-		name    string
-		to      models.SessionStatus
-		cause   Cause
-		allowed []models.SessionStatus
+		name  string
+		cause Cause
+		to    models.SessionStatus
+		from  []models.SessionStatus
 	}{
-		{"QRIS lunas", paid, ProviderPayment, []models.SessionStatus{pending, expired}},
-		{"gratis lunas", paid, FreePayment, []models.SessionStatus{pending}},
-		{"foto pertama", shooting, Capture, []models.SessionStatus{paid}},
-		{"compose", completed, Compose, []models.SessionStatus{paid, shooting, completed}},
-		{"booth meninggalkan sesi", expired, Abandon, []models.SessionStatus{pending, paid}},
-		{"masa simpan habis", expired, RetentionEnded, all},
+		{"QRIS lunas", ProviderPayment, lunas, []models.SessionStatus{menungguBayar, kedaluwarsa}},
+		{"gratis lunas", FreePayment, lunas, []models.SessionStatus{menungguBayar}},
+		{"foto pertama", Capture, memotret, []models.SessionStatus{lunas}},
+		{"compose", Compose, selesai, []models.SessionStatus{lunas, memotret, selesai}},
+		{"booth meninggalkan sesi", Abandon, kedaluwarsa, []models.SessionStatus{menungguBayar, lunas}},
+		{"masa simpan habis", RetentionEnded, kedaluwarsa, []models.SessionStatus{menungguBayar, lunas, memotret, selesai}},
 	}
 	n := 0
 	for _, c := range cases {
-		for _, from := range all {
+		for _, cur := range all {
 			want := Rejected
-			for _, a := range c.allowed {
-				if a == from {
+			for _, a := range c.from {
+				if a == cur {
 					want = Changed
 				}
 			}
-			if want == Rejected && from == c.to {
+			if want == Rejected && cur == c.to {
 				want = AlreadyThere
 			}
 			n++
 			id := fmt.Sprintf("s%d", n)
-			newSession(t, id, from)
+			insertSessionWithStatus(t, id, cur)
 
-			got, err := Transition(database.DB, id, c.to, c.cause)
+			got, err := Transition(database.DB, id, c.cause)
 			if err != nil {
-				t.Fatalf("%s dari %s: %v", c.name, from, err)
+				t.Fatalf("%s dari %s: %v", c.name, cur, err)
 			}
 			if got != want {
-				t.Errorf("%s dari %s: %v, want %v", c.name, from, got, want)
+				t.Errorf("%s dari %s: %v, want %v", c.name, cur, got, want)
 			}
-			wantStatus := from
+			wantStatus := cur
 			if want == Changed {
 				wantStatus = c.to
 			}
-			if s := statusOf(t, id); s != wantStatus {
-				t.Errorf("%s dari %s: status %q, want %q", c.name, from, s, wantStatus)
+			if s := readSessionStatus(t, id); s != wantStatus {
+				t.Errorf("%s dari %s: status %q, want %q", c.name, cur, s, wantStatus)
+			}
+			if Allows(cur, c.cause) != (want == Changed) {
+				t.Errorf("%s dari %s: Allows tidak cocok dengan Transition", c.name, cur)
 			}
 		}
 	}
 }
 
-// Booth meninggalkan sesi (transaksi belum commit) persis saat jalur gratis
+// Booth meninggalkan sesi (transaksinya belum commit) persis saat jalur gratis
 // hendak menandainya Lunas. Jalur gratis harus menunggu lalu ditolak, bukan
 // menghidupkan sesi yang sudah Kedaluwarsa.
-func TestFreePaymentLosesRaceAgainstAbandon(t *testing.T) {
-	setup(t)
-	newSession(t, "race", models.StatusPendingPayment)
+func TestFreePaymentCannotMakeAJustKedaluwarsaSessionLunas(t *testing.T) {
+	initStatusTestDB(t)
+	insertSessionWithStatus(t, "race", models.StatusPendingPayment)
 
 	abandon, err := database.DB.Begin()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer abandon.Rollback()
-	if got, err := Transition(abandon, "race", models.StatusExpired, Abandon); err != nil || got != Changed {
+	if got, err := Transition(abandon, "race", Abandon); err != nil || got != Changed {
 		t.Fatalf("abandon: %v %v", got, err)
 	}
 
@@ -124,7 +127,7 @@ func TestFreePaymentLosesRaceAgainstAbandon(t *testing.T) {
 			return
 		}
 		defer free.Rollback()
-		res, err := Transition(free, "race", models.StatusPaid, FreePayment)
+		res, err := Transition(free, "race", FreePayment)
 		if err == nil {
 			err = free.Commit()
 		}
@@ -146,30 +149,22 @@ func TestFreePaymentLosesRaceAgainstAbandon(t *testing.T) {
 	if o.res != Rejected {
 		t.Errorf("jalur gratis: %v, want Rejected", o.res)
 	}
-	if s := statusOf(t, "race"); s != models.StatusExpired {
+	if s := readSessionStatus(t, "race"); s != models.StatusExpired {
 		t.Errorf("status %q, want expired", s)
 	}
 }
 
-func TestUnknownSessionIsNotFound(t *testing.T) {
-	setup(t)
-	if _, err := Transition(database.DB, "tidak-ada", models.StatusShooting, Capture); !errors.Is(err, ErrNotFound) {
+func TestTransitionOfMissingSessionIsNotFound(t *testing.T) {
+	initStatusTestDB(t)
+	if _, err := Transition(database.DB, "tidak-ada", Capture); !errors.Is(err, ErrNotFound) {
 		t.Errorf("err %v, want ErrNotFound", err)
 	}
 }
 
-func TestProviderPaymentMakesWaitingSessionPaid(t *testing.T) {
-	setup(t)
-	newSession(t, "s1", models.StatusPendingPayment)
-
-	got, err := Transition(database.DB, "s1", models.StatusPaid, ProviderPayment)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != Changed {
-		t.Errorf("result %v, want Changed", got)
-	}
-	if s := statusOf(t, "s1"); s != models.StatusPaid {
-		t.Errorf("status %q, want paid", s)
+func TestUnknownCauseIsAnErrorNotARejection(t *testing.T) {
+	initStatusTestDB(t)
+	insertSessionWithStatus(t, "s", models.StatusPaid)
+	if _, err := Transition(database.DB, "s", Cause(99)); err == nil {
+		t.Error("penyebab tak dikenal harus error")
 	}
 }

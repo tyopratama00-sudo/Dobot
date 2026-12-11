@@ -72,7 +72,7 @@ func RobotCapture(w http.ResponseWriter, r *http.Request) {
 // promote ke 'shooting' kalau masih 'paid'. Dipakai oleh kedua jalur capture
 // (handler manual + auto capture via robot webhook).
 func ensureShootingSession(sessionID string) error {
-	res, err := sessionstatus.Transition(database.DB, sessionID, models.StatusShooting, sessionstatus.Capture)
+	res, err := sessionstatus.Transition(database.DB, sessionID, sessionstatus.Capture)
 	switch {
 	case errors.Is(err, sessionstatus.ErrNotFound):
 		return fmt.Errorf("Session tidak ditemukan")

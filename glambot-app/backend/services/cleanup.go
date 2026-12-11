@@ -138,7 +138,7 @@ func cleanupSession(sessionID string) error {
 		return err
 	}
 	// Masa simpan habis: boleh dari status apa pun (ADR 0004).
-	if _, err := sessionstatus.Transition(tx, sessionID, models.StatusExpired, sessionstatus.RetentionEnded); err != nil {
+	if _, err := sessionstatus.Transition(tx, sessionID, sessionstatus.RetentionEnded); err != nil {
 		tx.Rollback()
 		return err
 	}

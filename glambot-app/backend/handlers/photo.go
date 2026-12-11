@@ -45,7 +45,7 @@ func UploadPhoto(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Foto pertama memindahkan Lunas → Memotret; sesi yang sudah Memotret lolos.
-	switch res, err := sessionstatus.Transition(database.DB, sessionID, models.StatusShooting, sessionstatus.Capture); {
+	switch res, err := sessionstatus.Transition(database.DB, sessionID, sessionstatus.Capture); {
 	case errors.Is(err, sessionstatus.ErrNotFound):
 		respondError(w, http.StatusNotFound, "Session tidak ditemukan")
 		return
@@ -282,7 +282,7 @@ func ComposeFrame(w http.ResponseWriter, r *http.Request) {
 
 	// Cek awal supaya file tidak ditulis untuk sesi yang pasti ditolak; penjaga
 	// yang sebenarnya adalah Transition di dalam transaksi di bawah.
-	if !sessionstatus.Allows(session.Status, models.StatusCompleted, sessionstatus.Compose) {
+	if !sessionstatus.Allows(session.Status, sessionstatus.Compose) {
 		respondError(w, http.StatusBadRequest, "Status sesi tidak valid untuk compose")
 		return
 	}
@@ -370,13 +370,13 @@ func ComposeFrame(w http.ResponseWriter, r *http.Request) {
 	// completed_at diisi di sini (sebelumnya kolomnya tidak pernah ditulis), dan
 	// nilainya dibawa ke finalisasi R2 sebagai penanda "compose yang ini".
 	var composedAt sql.NullTime
-	stx, err := database.DB.Begin()
+	composeTx, err := database.DB.Begin()
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "Gagal memperbarui sesi")
 		return
 	}
-	defer stx.Rollback()
-	switch res, err := sessionstatus.Transition(stx, sessionID, models.StatusCompleted, sessionstatus.Compose); {
+	defer composeTx.Rollback()
+	switch res, err := sessionstatus.Transition(composeTx, sessionID, sessionstatus.Compose); {
 	case err != nil:
 		respondError(w, http.StatusInternalServerError, "Gagal memperbarui sesi")
 		return
@@ -385,7 +385,7 @@ func ComposeFrame(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadRequest, "Status sesi tidak valid untuk compose")
 		return
 	}
-	if err := stx.QueryRow(
+	if err := composeTx.QueryRow(
 		// drive_synced & r2_synced di-reset: strip & GIF versi baru belum tentu
 		// sudah naik ke Drive/R2, jadi sesi ini harus kembali masuk radar retry
 		// job sampai lengkap.
@@ -395,7 +395,7 @@ func ComposeFrame(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "Gagal memperbarui sesi")
 		return
 	}
-	if err := stx.Commit(); err != nil {
+	if err := composeTx.Commit(); err != nil {
 		respondError(w, http.StatusInternalServerError, "Gagal memperbarui sesi")
 		return
 	}

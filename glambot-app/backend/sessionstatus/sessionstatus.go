@@ -55,26 +55,27 @@ func (r Result) String() string {
 // ErrNotFound dikembalikan kalau sesinya tidak ada.
 var ErrNotFound = errors.New("sesi tidak ditemukan")
 
-type rule struct {
-	to    models.SessionStatus
-	cause Cause
+// transition: status tujuan sebuah penyebab dan status asal yang sah.
+type transition struct {
+	to   models.SessionStatus
+	from []models.SessionStatus
 }
 
-// rules: untuk setiap (tujuan, penyebab), status asal yang sah.
-var rules = map[rule][]models.SessionStatus{
-	{models.StatusPaid, ProviderPayment}:   {models.StatusPendingPayment, models.StatusExpired},
-	{models.StatusPaid, FreePayment}:       {models.StatusPendingPayment},
-	{models.StatusShooting, Capture}:       {models.StatusPaid},
-	{models.StatusCompleted, Compose}:      {models.StatusPaid, models.StatusShooting, models.StatusCompleted},
-	{models.StatusExpired, Abandon}:        {models.StatusPendingPayment, models.StatusPaid},
-	{models.StatusExpired, RetentionEnded}: {models.StatusPendingPayment, models.StatusPaid, models.StatusShooting, models.StatusCompleted, models.StatusExpired},
+// transitions adalah tabel ADR 0004. Setiap penyebab punya tepat satu tujuan.
+var transitions = map[Cause]transition{
+	ProviderPayment: {models.StatusPaid, []models.SessionStatus{models.StatusPendingPayment, models.StatusExpired}},
+	FreePayment:     {models.StatusPaid, []models.SessionStatus{models.StatusPendingPayment}},
+	Capture:         {models.StatusShooting, []models.SessionStatus{models.StatusPaid}},
+	Compose:         {models.StatusCompleted, []models.SessionStatus{models.StatusPaid, models.StatusShooting, models.StatusCompleted}},
+	Abandon:         {models.StatusExpired, []models.SessionStatus{models.StatusPendingPayment, models.StatusPaid}},
+	RetentionEnded:  {models.StatusExpired, []models.SessionStatus{models.StatusPendingPayment, models.StatusPaid, models.StatusShooting, models.StatusCompleted}},
 }
 
-// Allows memberi tahu apakah sesi berstatus `cur` boleh dipindah ke `to` karena
+// Allows memberi tahu apakah sesi berstatus `cur` boleh berpindah karena
 // `cause`. Hanya untuk cek awal sebelum kerja mahal; perpindahannya sendiri
 // tetap harus lewat Transition, karena status bisa berubah di antaranya.
-func Allows(cur, to models.SessionStatus, cause Cause) bool {
-	for _, s := range rules[rule{to, cause}] {
+func Allows(cur models.SessionStatus, cause Cause) bool {
+	for _, s := range transitions[cause].from {
 		if s == cur {
 			return true
 		}
@@ -82,13 +83,14 @@ func Allows(cur, to models.SessionStatus, cause Cause) bool {
 	return false
 }
 
-// Transition memindahkan sesi ke status `to` karena `cause`, kalau status
-// saat ini termasuk asal yang sah untuk pasangan itu.
-func Transition(q Querier, sessionID string, to models.SessionStatus, cause Cause) (Result, error) {
-	from, ok := rules[rule{to, cause}]
+// Transition memindahkan sesi ke status tujuan `cause`, kalau status saat ini
+// termasuk asal yang sah untuknya.
+func Transition(q Querier, sessionID string, cause Cause) (Result, error) {
+	t, ok := transitions[cause]
 	if !ok {
-		return Rejected, nil
+		return Rejected, fmt.Errorf("sessionstatus: penyebab tidak dikenal %d", int(cause))
 	}
+	to, from := t.to, t.from
 
 	args := []interface{}{string(to), sessionID}
 	marks := make([]string, len(from))

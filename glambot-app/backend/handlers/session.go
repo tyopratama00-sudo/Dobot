@@ -196,7 +196,7 @@ func UpdateSessionStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := sessionstatus.Transition(database.DB, sessionID, body.Status, cause)
+	res, err := sessionstatus.Transition(database.DB, sessionID, cause)
 	switch {
 	case errors.Is(err, sessionstatus.ErrNotFound):
 		respondError(w, http.StatusNotFound, "Session tidak ditemukan")

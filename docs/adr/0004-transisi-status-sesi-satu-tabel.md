@@ -9,7 +9,7 @@ Status sesi dulu diubah di tujuh tempat di backend Go, dan masing-masing punya s
 | Memotret | Lunas | Foto pertama (manual, robot, atau booth) |
 | Selesai | Lunas, Memotret, Selesai | Compose strip |
 | Kedaluwarsa | Menunggu bayar, Lunas | Booth meninggalkan sesi lewat endpoint publik |
-| Kedaluwarsa | semua status | Cleanup saat masa simpan habis |
+| Kedaluwarsa | semua status lain | Cleanup saat masa simpan habis |
 
 Hasil sebuah transisi selalu salah satu dari tiga: *berubah*, *sudah di sana*, atau *ditolak*. Pemanggil yang memutuskan responsnya. Contohnya, webhook yang datang untuk sesi yang sudah Memotret tetap menandai transaksinya lunas dan tetap membalas sukses ke penyedia, tetapi status sesinya tidak diubah.
 
