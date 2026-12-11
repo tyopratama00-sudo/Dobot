@@ -33,6 +33,8 @@ func StartCleanupJob() {
 
 func runCleanup() {
 	log.Println("🧹 Menjalankan cleanup sesi yang sudah expired...")
+	// Sapu folder yang tertinggal walaupun tidak ada sesi baru yang kedaluwarsa.
+	defer sweepKedaluwarsaSessionDirs()
 
 	// Tandai pending transactions milik sesi yang sudah expired sebagai 'expired'
 	// sebelum cleanup per-sesi, supaya status transaksi konsisten dengan sesi
@@ -167,4 +169,43 @@ func cleanupSession(sessionID string) error {
 
 	log.Printf("🗑️  Sesi %s berhasil dihapus", sessionID)
 	return nil
+}
+
+// sweepKedaluwarsaSessionDirs menghapus folder foto milik sesi yang sudah
+// Kedaluwarsa tapi foldernya masih ada. Cleanup per sesi tidak pernah melihat
+// sesi itu lagi, jadi tanpa sapuan ini foto tertinggal selamanya (pernah
+// terjadi saat tes lama menjalankan cleanup ke database asli dengan
+// StoragePath folder temp). Folder yang sesinya tidak ada di database
+// dibiarkan: backend yang dijalankan dengan database kosong tidak boleh
+// menghapus semua foto.
+func sweepKedaluwarsaSessionDirs() {
+	root := filepath.Join(config.App.StoragePath, "sessions")
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			log.Printf("⚠️ Gagal membaca %s: %v", root, err)
+		}
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		var status string
+		err := database.DB.QueryRow(`SELECT status FROM sessions WHERE id = ?`, e.Name()).Scan(&status)
+		if err != nil {
+			if err != sql.ErrNoRows {
+				log.Printf("⚠️ Gagal membaca status sesi %s: %v", e.Name(), err)
+			}
+			continue
+		}
+		if models.SessionStatus(status) != models.StatusExpired {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(root, e.Name())); err != nil {
+			log.Printf("⚠️ Gagal hapus folder sesi Kedaluwarsa %s: %v", e.Name(), err)
+			continue
+		}
+		log.Printf("🗑️  Folder tertinggal sesi Kedaluwarsa %s dihapus", e.Name())
+	}
 }

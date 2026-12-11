@@ -84,6 +84,17 @@ no_real_db_tests() {
 	return 1
 }
 
+# Status sesi hanya boleh diubah lewat paket sessionstatus (ADR 0004); UPDATE
+# langsung melewati tabel aturannya.
+session_status_writes() {
+	hits=$(find "$app/backend" -name '*.go' ! -name '*_test.go' ! -path '*/node_modules/*' ! -path '*/sessionstatus/*' -print0 |
+		xargs -0 perl -0777 -ne 'while (/UPDATE\s+sessions\s+SET[^`]*?\bstatus\s*=/gi) { print "$ARGV\n" }' | sort -u)
+	[ -z "$hits" ] && return 0
+	echo "Status sesi diubah di luar sessionstatus.Transition (ADR 0004):"
+	echo "$hits"
+	return 1
+}
+
 go_build() { (cd "$app/backend" && go build ./... && go vet ./...); }
 go_test() { "$app/backend/scripts/test.sh"; }
 ts_check() { (cd "$app/frontend" && npx tsc -p tsconfig.json --noEmit); }
@@ -92,6 +103,7 @@ ts_unit() { (cd "$app/frontend" && npx vitest run --project unit); }
 run "file ter-track yang di-ignore" no_tracked_ignored
 run "gofmt" gofmt_clean
 run "tes tanpa database asli" no_real_db_tests
+run "status sesi lewat sessionstatus" session_status_writes
 run "go build + vet" go_build
 [ "$fast" = 1 ] || run "go test (photobooth_test)" go_test
 run "lockfile frontend" lockfile_clean

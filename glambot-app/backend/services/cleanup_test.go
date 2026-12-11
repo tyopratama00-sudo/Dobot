@@ -1,6 +1,8 @@
 package services
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -55,6 +57,49 @@ func TestEmailFotoExpiryCleanupKeepsRegistrationAndFailsPendingDelivery(t *testi
 		}
 		if name != "Rina Putri" || email != "rina@gmail.com" || registeredAt == nil {
 			t.Errorf("%s: registration cleared: %q %q %v", id, name, email, registeredAt)
+		}
+	}
+}
+
+// Folder foto milik sesi yang sudah Kedaluwarsa disapu walaupun cleanup per
+// sesinya dulu berjalan dengan StoragePath lain (folder tertinggal). Folder
+// sesi aktif dan folder yang sesinya tidak dikenal database dibiarkan.
+func TestCleanupRemovesLeftoverPhotoFoldersOfKedaluwarsaSessions(t *testing.T) {
+	url := dbtest.Schema(t)
+	prevApp := config.App
+	storage := t.TempDir()
+	config.App = &config.Config{StoragePath: storage, CleanupIntervalHours: 1}
+	if err := database.Init(url); err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	t.Cleanup(func() {
+		database.Close()
+		config.App = prevApp
+	})
+
+	future := time.Now().Add(time.Hour)
+	for id, status := range map[string]string{"leftover": "expired", "active": "completed"} {
+		if _, err := database.DB.Exec(`INSERT INTO sessions (id, duration_secs, price, final_price, status, expires_at)
+			VALUES (?, 300, 0, 0, ?, ?)`, id, status, future); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"leftover", "active", "unknown"} {
+		dir := filepath.Join(storage, "sessions", id, "raw")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "1.jpg"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	runCleanup()
+
+	for id, wantExists := range map[string]bool{"leftover": false, "active": true, "unknown": true} {
+		_, err := os.Stat(filepath.Join(storage, "sessions", id))
+		if exists := err == nil; exists != wantExists {
+			t.Errorf("%s: folder ada=%v, want %v", id, exists, wantExists)
 		}
 	}
 }
