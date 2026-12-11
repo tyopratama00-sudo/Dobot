@@ -1,8 +1,7 @@
 /**
  * Camera abstraction. The application never talks to a webcam or DSLR
  * directly; it talks to a CameraProvider. Browser providers (webcam) live in
- * `@photobooth/camera/browser`, server-side drivers (mock, gPhoto2,
- * digiCamControl, vendor command line) in `@photobooth/camera/node`.
+ * `@photobooth/camera/browser`. The DSLR is driven by the Go backend.
  */
 
 export type CameraState = 'disconnected' | 'connecting' | 'ready' | 'previewing' | 'capturing' | 'error';
