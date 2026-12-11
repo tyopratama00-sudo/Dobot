@@ -8,7 +8,6 @@ storage/
 logs/
 apps/booth/.env
 apps/booth/.env.*
-!apps/booth/.env.example
 *.log
 coverage/
 .DS_Store

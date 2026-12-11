@@ -284,6 +284,19 @@ function Sync-FromMain {
     }
 }
 
+# Hook pre-commit/pre-push (glambot-app/scripts/check.sh) hanya jalan kalau
+# core.hooksPath disetel, dan setelan itu tidak ikut ter-clone. Semua orang
+# menjalankan start.ps1, jadi di sinilah hook dinyalakan untuk clone baru.
+function Enable-GitHooks {
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) { return }
+    $current = @(& git -C "$Root" config --get core.hooksPath 2>$null)[0]
+    if ($current -eq '.githooks') { return }
+    & git -C "$Root" config core.hooksPath .githooks 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host '      hook git dinyalakan (core.hooksPath = .githooks)' -ForegroundColor DarkGray
+    }
+}
+
 # Sesudah update masuk: kasih tahu kalau ada yang butuh langkah manual. Kode Go
 # dan booth otomatis di-build oleh pane masing-masing, TAPI dependency
 # (npm/pip) dan skema .env tidak -- itu yang perlu diomongin, bukan didiamkan
@@ -429,6 +442,7 @@ Write-Host ''
 #        kode yang paling baru)
 
 Write-Host '[1/6] update kode dari main' -ForegroundColor Cyan
+Enable-GitHooks
 if ($NoPull) {
     Write-Host '      -NoPull: update dilewati' -ForegroundColor DarkGray
 } else {
