@@ -1,12 +1,8 @@
 import {
-  activePhotos,
-  autoPick,
-  canRetake,
   CAPTURE_STATES,
   DEFAULT_ANGLES,
   DEFAULT_SETTINGS,
   DEFAULT_TEMPLATES,
-  defaultEdit,
   isTerminal,
   type BoothConfig,
   type HealthReport,
@@ -22,6 +18,8 @@ import { composeFrame } from '../compose';
 import { customerFacingStatus, printProblem, SAVE_PROBLEM } from '../customer-error';
 // ponytail: stickers live only in the booth store (not the session snapshot), so a booth reload drops them; add to SlotDTO/session if needed.
 import { get } from '../store';
+import { BoothSession, readSaved, type BackendPort, type KeyValueStorage, type Saved } from '../booth-session/session';
+import { withEdits } from '../booth-session/steps';
 
 /**
  * Booth ↔ glambot adapter. The booth UI keeps talking in SessionSnapshots and
@@ -197,27 +195,69 @@ function frameToTemplate(f: GoFrame): PhotoTemplate {
 
 /* ------------------------------------------------------------------ local session */
 
-const STORE_KEY = 'pb.glambot';
 const PAID_FAIL = new Set(['failed', 'expired', 'cancel', 'deny']);
 const UNPAID: SessionState[] = ['SELECT_PRINT', 'WAITING_PAYMENT', 'PAYMENT_FAILED'];
-type PendingRegistration = { name: string; email: string; whatsapp: string };
-const BACK: Partial<Record<SessionState, SessionState>> = {
-  PHOTO_SELECTION: 'REVIEW',
-  EDITING: 'PHOTO_SELECTION',
-  FINAL_PREVIEW: 'EDITING',
+
+/** Read lazily: tests stub localStorage after this module loads. */
+const browserStorage: KeyValueStorage = {
+  getItem: (k) => localStorage.getItem(k),
+  setItem: (k, v) => localStorage.setItem(k, v),
+  removeItem: (k) => localStorage.removeItem(k),
 };
 
-function invalid(st: SessionState, cmd: string): never {
-  throw new ApiError(409, 'INVALID_TRANSITION', `${cmd} not allowed in ${st}`);
-}
+/** The Go side of the Langkah table's effects. */
+const goBackend: BackendPort = {
+  expireSession: (goId) => void go('PATCH', `/api/session/${goId}/status`, { status: 'expired' }).catch(() => undefined),
+  startShooting: (goId) =>
+    void go('PATCH', `/api/session/${goId}/status`, { status: 'shooting' })
+      .catch(() => undefined)
+      .then(() => go('POST', '/api/robot/enable'))
+      .catch(() => undefined),
+  /** Dobot answers 409 while the previous disable is still homing; retry until it is off. */
+  async enableRobot(only) {
+    for (let i = 0; ; i++) {
+      try {
+        await go('POST', '/api/robot/enable', { only });
+        return;
+      } catch (e) {
+        if (i >= 12) throw new ApiError(503, 'ROBOT_UNAVAILABLE', (e as Error).message, 'Robot belum siap. Coba lagi sebentar.');
+        await sleep(1500);
+      }
+    }
+  },
+  /**
+   * PUT /api/session/{goId}/registration. The backend validates and normalises both fields;
+   * its 400/410 message is the user message. Without `whatsapp` the backend keeps the stored
+   * number; '' clears it.
+   */
+  async saveRegistration(goId, body, timeoutMs) {
+    const r = await go<{ name: string; email: string; whatsapp?: string }>('PUT', `/api/session/${goId}/registration`, body, undefined, timeoutMs);
+    const registration: RegistrationDTO = { name: r?.name ?? body.name, email: r?.email ?? body.email };
+    if (typeof r?.whatsapp === 'string') registration.whatsapp = r.whatsapp;
+    return registration;
+  },
+};
 
 class Api {
   token: string | null = null;
   sessionId: string | null = null;
+  private readonly session: BoothSession;
+  private get snap(): SessionSnapshot | null {
+    return this.session.snapshot;
+  }
   /** Current glambot (Go) session id. A new one is created per payment attempt. */
-  goId: string | null = null;
-  private orderId: string | null = null;
-  private snap: SessionSnapshot | null = null;
+  get goId(): string | null {
+    return this.session.goId;
+  }
+  set goId(v: string | null) {
+    this.session.goId = v;
+  }
+  private get orderId(): string | null {
+    return this.session.orderId;
+  }
+  private set orderId(v: string | null) {
+    this.session.orderId = v;
+  }
   private pkg: GoPackage | null = null;
   private templates: PhotoTemplate[] = [];
   private packageDurationSecs = 600;
@@ -225,13 +265,6 @@ class Api {
   private plan = { readySeconds: DEFAULT_SETTINGS.session.readySeconds, retakeLimit: 2 };
   /** Admin "Registrasi pelanggan" (GET /api/config): a new session opens on REGISTRATION instead of SELECT_PRINT. */
   private registrationScreen = false;
-  /**
-   * Registrasi typed before the package. The backend only takes it on a paid session (and a
-   * new Go session is made per payment attempt), so it waits here until the session is paid.
-   */
-  private pendingRegistration: PendingRegistration | null = null;
-  private flushing = false;
-  private listeners = new Set<(s: SessionSnapshot) => void>();
   private poll: ReturnType<typeof setInterval> | undefined;
   private paySeq = 0;
   /** Safety cap for the robot sequence: package duration + 1 min grace. */
@@ -240,40 +273,38 @@ class Api {
   }
 
   constructor() {
-    try {
-      const saved = JSON.parse(localStorage.getItem(STORE_KEY) || 'null') as { snap: SessionSnapshot; goId: string | null; orderId: string | null; pendingRegistration?: PendingRegistration | null } | null;
-      if (saved?.snap) {
-        const st = saved.snap.status;
-        // Restart mid-flow: capture re-observes the robot, a half-done render is redone.
-        // A cut-off retake returns to Review (its chance is already spent).
-        // A paid REGISTRATION was saved by the booth before registration moved ahead of the
-        // package: that customer already paid, so carry on from the paid ticket.
-        const status: SessionState = st === 'REGISTRATION' && saved.snap.paidAt ? 'PAYMENT_SUCCESS' : st === 'RETAKE' || st === 'SESSION_COMPLETE' ? 'REVIEW' : CAPTURE_STATES.has(st) ? 'READY' : ['RENDERING', 'PRINTING'].includes(st) ? 'FINAL_PREVIEW' : st;
-        this.snap = { ...saved.snap, status };
-        this.sessionId = saved.snap.id;
-        this.token = 'local';
-        this.goId = saved.goId;
-        this.orderId = saved.orderId;
-        this.pendingRegistration = saved.pendingRegistration ?? null;
-        if (status === 'WAITING_PAYMENT') this.startPoll();
-        if (st === 'RETAKE') void go('POST', '/api/robot/disable').catch(() => undefined);
-      }
-    } catch {
-      /* ignore */
+    const saved = readSaved(browserStorage);
+    let initial: Saved | null = null;
+    if (saved) {
+      const st = saved.snap.status;
+      // Restart mid-flow: capture re-observes the robot, a half-done render is redone.
+      // A cut-off retake returns to Review (its chance is already spent).
+      // A paid REGISTRATION was saved by the booth before registration moved ahead of the
+      // package: that customer already paid, so carry on from the paid ticket.
+      const status: SessionState = st === 'REGISTRATION' && saved.snap.paidAt ? 'PAYMENT_SUCCESS' : st === 'RETAKE' || st === 'SESSION_COMPLETE' ? 'REVIEW' : CAPTURE_STATES.has(st) ? 'READY' : ['RENDERING', 'PRINTING'].includes(st) ? 'FINAL_PREVIEW' : st;
+      initial = { ...saved, snap: { ...saved.snap, status } };
+      this.sessionId = saved.snap.id;
+      this.token = 'local';
     }
+    this.session = new BoothSession({
+      backend: goBackend,
+      local: {
+        stopPayment: () => {
+          this.stopPoll();
+          this.paySeq++;
+        },
+        render: (t) => void this.render(t),
+      },
+      storage: browserStorage,
+      templates: () => this.templates,
+      initial,
+    });
+    if (initial?.snap.status === 'WAITING_PAYMENT') this.startPoll();
+    if (saved?.snap.status === 'RETAKE') void go('POST', '/api/robot/disable').catch(() => undefined);
   }
 
   private emit(patch: Partial<SessionSnapshot>) {
-    if (!this.snap) return this.snap!;
-    this.snap = { ...this.snap, ...patch, version: this.snap.version + 1, updatedAt: new Date().toISOString() };
-    try {
-      localStorage.setItem(STORE_KEY, JSON.stringify({ snap: this.snap, goId: this.goId, orderId: this.orderId, pendingRegistration: this.pendingRegistration }));
-    } catch {
-      /* ignore */
-    }
-    const s = this.snap;
-    this.listeners.forEach((l) => l(s));
-    return s;
+    return this.session.patch(patch);
   }
   private get st(): SessionState {
     return this.snap?.status ?? 'IDLE';
@@ -354,7 +385,7 @@ class Api {
   async heartbeat(_body: unknown): Promise<{ ok: boolean; cameraFault: 'capture' | 'disconnect' | null }> {
     if (this.goId && this.snap && !isTerminal(this.snap.status)) await go('POST', `/api/session/${this.goId}/heartbeat`, undefined, undefined, 5000).catch(() => undefined);
     // A Registrasi that could not be saved right after payment (backend unreachable) is retried here.
-    await this.flushRegistration();
+    await this.session.flushRegistration();
     return { ok: true, cameraFault: null };
   }
 
@@ -365,7 +396,7 @@ class Api {
     const now = new Date().toISOString();
     this.sessionId = `b-${newRequestId()}`;
     this.token = 'local';
-    this.snap = {
+    const snap: SessionSnapshot = {
       id: this.sessionId,
       code: '',
       status: this.registrationScreen ? 'REGISTRATION' : 'SELECT_PRINT',
@@ -386,7 +417,7 @@ class Api {
       version: 0,
       updatedAt: now,
     };
-    return { session: this.emit({}), token: this.token };
+    return { session: this.session.start(snap), token: this.token };
   }
 
   async getSession(id = this.sessionId): Promise<SessionSnapshot> {
@@ -397,7 +428,7 @@ class Api {
   /** Qty change / retry = new Go session (price is fixed at creation); the old one is expired. */
   async payment(quantity: number): Promise<SessionSnapshot> {
     if (!this.snap || !this.pkg) throw new ApiError(404, 'NOT_FOUND', 'Session not found');
-    if (!UNPAID.includes(this.st)) invalid(this.st, 'payment');
+    if (!UNPAID.includes(this.st)) throw new ApiError(409, 'INVALID_TRANSITION', `payment not allowed in ${this.st}`);
     const seq = ++this.paySeq;
     this.stopPoll();
     this.expireGo();
@@ -545,46 +576,12 @@ class Api {
     await this.checkPayment();
     return { ok: true };
   }
-  /**
-   * Save or update the Registrasi on the paid Go session (PUT /api/session/{goId}/registration).
-   * The backend validates and normalises both fields; its 400/410 message is the user message.
-   * Also used to change the email later in the session (QR screen): without `whatsapp`
-   * the backend keeps the stored number; '' clears it.
-   */
+  /** Change the email later in the session (QR screen); see goBackend.saveRegistration. */
   async saveRegistration(name: string, email: string, whatsapp?: string, timeoutMs?: number): Promise<RegistrationDTO> {
     if (!this.goId) throw new ApiError(404, 'NOT_FOUND', 'Sesi glambot tidak ditemukan', 'Sesi tidak ditemukan.');
-    const body = whatsapp === undefined ? { name, email } : { name, email, whatsapp };
-    const r = await go<{ name: string; email: string; whatsapp?: string }>('PUT', `/api/session/${this.goId}/registration`, body, undefined, timeoutMs);
-    const registration: RegistrationDTO = { name: r?.name ?? name, email: r?.email ?? email };
-    if (typeof r?.whatsapp === 'string') registration.whatsapp = r.whatsapp;
+    const registration = await goBackend.saveRegistration(this.goId, whatsapp === undefined ? { name, email } : { name, email, whatsapp }, timeoutMs);
     if (this.snap) this.emit({ registration });
     return registration;
-  }
-
-  /**
-   * Save the Registrasi typed before the package, once this session is paid. A refusal the
-   * pelanggan cannot fix any more (invalid data, session ended, data deleted) drops it; a
-   * network or server failure keeps it for the next heartbeat. Never throws: a paid session
-   * goes on with or without it.
-   */
-  private async flushRegistration() {
-    const reg = this.pendingRegistration;
-    // One save at a time: the begin after payment and a heartbeat can both get here.
-    if (!reg || this.flushing || !this.goId || !this.snap || !this.snap.paidAt || isTerminal(this.snap.status)) return;
-    this.flushing = true;
-    try {
-      // Short timeout: the paid customer waits on this before frame selection; the heartbeat retries.
-      await this.saveRegistration(reg.name, reg.email, reg.whatsapp, 5000);
-      if (this.pendingRegistration === reg) this.pendingRegistration = null;
-    } catch (e) {
-      if (e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 409) {
-        console.warn('[booth] registration dropped:', e.message);
-        if (this.pendingRegistration === reg) this.pendingRegistration = null;
-      } else return;
-    } finally {
-      this.flushing = false;
-    }
-    if (this.snap) this.emit({});
   }
 
   async uploadPhoto(..._args: unknown[]): Promise<SessionSnapshot> {
@@ -645,31 +642,8 @@ class Api {
     const st = this.st;
     const s = this.snap;
     switch (cmd.type) {
-      case 'begin':
-        // Paid: pick the frame first; its slot ratio drives the capture preview.
-        if (st !== 'PAYMENT_SUCCESS') return st === 'FRAME_SELECTION' || st === 'READY' ? s : invalid(st, cmd.type);
-        // Now paid: the Registrasi typed before the package goes on this backend session.
-        await this.flushRegistration();
-        if (this.st !== 'PAYMENT_SUCCESS') return this.snap!;
-        return this.emit({ status: 'FRAME_SELECTION' });
-      case 'register':
-        // Before the package nothing is paid, so it is only kept here (see pendingRegistration).
-        if (st !== 'REGISTRATION') return st === 'SELECT_PRINT' ? s : invalid(st, cmd.type);
-        this.pendingRegistration = { name: cmd.name, email: cmd.email, whatsapp: cmd.whatsapp ?? '' };
-        return this.emit({ status: 'SELECT_PRINT' });
-      case 'frame':
-        if (st !== 'FRAME_SELECTION') return st === 'READY' ? s : invalid(st, cmd.type);
-        if (this.goId) {
-          const id = this.goId;
-          // Same order as the glambot kiosk: session → shooting, then robot on.
-          void go('PATCH', `/api/session/${id}/status`, { status: 'shooting' })
-            .catch(() => undefined)
-            .then(() => go('POST', '/api/robot/enable'))
-            .catch(() => undefined);
-        }
-        return this.emit({ status: 'READY', templateId: cmd.templateId, slots: [] });
       case 'skip_angles':
-        if (!CAPTURE_STATES.has(st)) return st === 'REVIEW' ? s : invalid(st, cmd.type);
+        if (!CAPTURE_STATES.has(st)) return s;
         await go('POST', '/api/robot/disable').catch(() => undefined);
         await sleep(1500); // the shot in flight lands in storage
         await this.refreshPhotos();
@@ -686,78 +660,16 @@ class Api {
       case 'resume':
       case 'prerender':
         return s;
-      case 'retake': {
-        if (st !== 'REVIEW' || !canRetake(s.retakenAngles, cmd.angle, s.plan.retakeLimit, s.plan.angles)) return invalid(st, cmd.type);
-        // Robot shoots only this pose (1-based position in the dobot sequence).
-        await this.enableRobot({ only: [cmd.angle + 1] });
-        return this.emit({ status: 'RETAKE', retakenAngles: [...s.retakenAngles, cmd.angle], capture: { ...s.capture, angle: cmd.angle, retakeAngle: cmd.angle } });
-      }
       case 'select_angle':
         return this.emit({ photos: s.photos.map((p) => (p.angle === cmd.angle ? { ...p, selected: cmd.photoIds.includes(p.id) } : p)) });
-      case 'choose_frame':
-        return st === 'REVIEW' ? this.emit({ status: 'PHOTO_SELECTION', slots: [] }) : invalid(st, cmd.type);
       case 'set_template':
         return this.emit({ templateId: cmd.templateId });
-      case 'photos': {
-        if (st !== 'PHOTO_SELECTION') invalid(st, cmd.type);
-        const slots = cmd.photoIds.map((photoId, slotIndex) => ({ slotIndex, photoId, edit: s.slots.find((x) => x.photoId === photoId)?.edit ?? defaultEdit() }));
-        return this.emit({ status: 'EDITING', slots });
-      }
       case 'edits':
-      case 'edit_done': {
-        const slots = s.slots.map((x) => ({ ...x, edit: cmd.slots.find((y) => y.slotIndex === x.slotIndex)?.edit ?? x.edit }));
-        if (cmd.type === 'edits') return this.emit({ slots });
-        return st === 'EDITING' ? this.emit({ status: 'FINAL_PREVIEW', slots }) : invalid(st, cmd.type);
-      }
-      case 'back': {
-        const to = BACK[st];
-        return to ? this.emit({ status: to }) : invalid(st, cmd.type);
-      }
-      case 'confirm':
-      case 'auto_complete': {
-        const ok = cmd.type === 'confirm' ? st === 'FINAL_PREVIEW' : ['REVIEW', 'PHOTO_SELECTION', 'EDITING', 'FINAL_PREVIEW'].includes(st);
-        if (!ok) invalid(st, cmd.type);
-        const t = this.templateFor(s);
-        let slots = s.slots;
-        if (slots.length < t.photoCount) {
-          const ids = autoPick(activePhotos(s.photos).map((p) => p.id), t.photoCount);
-          slots = ids.map((photoId, slotIndex) => ({ slotIndex, photoId, edit: s.slots[slotIndex]?.edit ?? defaultEdit() }));
-        }
-        const snap = this.emit({ status: 'RENDERING', templateId: t.id, slots, print: { jobId: '', status: 'RENDERING', progress: 0, copies: s.quantity, error: null, userMessage: null } });
-        void this.render(t);
-        return snap;
-      }
-      case 'finish':
-        if (st !== 'QR_READY') return invalid(st, cmd.type);
-        localStorage.removeItem(STORE_KEY);
-        return this.emit({ status: 'FINISHED' });
-      case 'cancel':
-        if (!UNPAID.includes(st) && st !== 'REGISTRATION') return s;
-        this.pendingRegistration = null;
-        this.stopPoll();
-        this.paySeq++;
-        this.expireGo();
-        return this.emit({ status: 'CANCELLED' });
-      case 'retry_payment':
-        return st === 'PAYMENT_FAILED' ? this.emit({ status: 'SELECT_PRINT', payment: null }) : invalid(st, cmd.type);
+        return this.emit({ slots: withEdits(s.slots, cmd.slots) });
+      default:
+        // Every Langkah change goes through the table; a rejected event leaves the snapshot as it is.
+        return (await this.session.dispatch(cmd)).snapshot ?? s;
     }
-  }
-
-  /** Dobot answers 409 while the previous disable is still homing; retry until it is off. */
-  private async enableRobot(body: { only: number[] }) {
-    for (let i = 0; ; i++) {
-      try {
-        return await go('POST', '/api/robot/enable', body);
-      } catch (e) {
-        if (i >= 12) throw new ApiError(503, 'ROBOT_UNAVAILABLE', (e as Error).message, 'Robot belum siap. Coba lagi sebentar.');
-        await sleep(1500);
-      }
-    }
-  }
-
-  private templateFor(s: SessionSnapshot): PhotoTemplate {
-    const n = activePhotos(s.photos).length;
-    return this.templates.find((t) => t.id === s.templateId) ?? this.templates.find((t) => t.photoCount <= n) ?? this.templates[0];
   }
 
   /** compose (canvas → Go) → print → QR to the Go session GIF endpoint. */
@@ -810,8 +722,7 @@ class Api {
 
   /** In-process "server push" (replaces the SSE stream). */
   subscribe(onSnapshot: (s: SessionSnapshot) => void): () => void {
-    this.listeners.add(onSnapshot);
-    return () => this.listeners.delete(onSnapshot);
+    return this.session.subscribe(onSnapshot);
   }
 
   clear() {
@@ -821,15 +732,7 @@ class Api {
     this.paySeq++;
     this.token = null;
     this.sessionId = null;
-    this.goId = null;
-    this.orderId = null;
-    this.pendingRegistration = null;
-    this.snap = null;
-    try {
-      localStorage.removeItem(STORE_KEY);
-    } catch {
-      /* ignore */
-    }
+    this.session.clear();
   }
 }
 

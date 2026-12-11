@@ -40,7 +40,7 @@ beforeEach(() => {
     const st = get().session?.status;
     if (st === 'REGISTRATION' && cmd.type === 'register') return snap('SELECT_PRINT', 6);
     if (st === 'REGISTRATION' && cmd.type === 'cancel') return snap('CANCELLED', 6);
-    throw new ApiError(409, 'INVALID_TRANSITION', `${cmd.type} not allowed in ${st}`);
+    return get().session; // rejected: the snapshot stays as it is
   });
   api.getSession.mockImplementation(async () => get().session);
   set({ busy: null, notice: null, screenPreview: null, entering: false, holdPrintUntil: 0, clientError: null, session: snap('REGISTRATION', 5) } as never);

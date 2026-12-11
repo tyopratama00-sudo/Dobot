@@ -1,7 +1,5 @@
 import { beforeEach, expect, test, vi } from 'vitest';
 
-import { MockApiError as ApiError } from './api-error.mock';
-
 const { api } = vi.hoisted(() => {
   return {
     api: {
@@ -35,11 +33,11 @@ beforeEach(() => {
   vi.clearAllMocks();
   api.config.mockReturnValue(new Promise(() => undefined));
   api.health.mockReturnValue(new Promise(() => undefined));
-  // Like the booth adapter: only `finish` leaves QR_READY; anything else is an invalid transition.
+  // Like the booth adapter: only `finish` leaves QR_READY; anything else is rejected.
   api.command.mockImplementation(async (cmd: { type: string }) => {
     const st = get().session?.status;
     if (st === 'QR_READY' && cmd.type === 'finish') return snap('FINISHED', 6);
-    throw new ApiError(409, 'INVALID_TRANSITION', `${cmd.type} not allowed in ${st}`);
+    return get().session; // rejected: the snapshot stays as it is
   });
   api.getSession.mockImplementation(async () => get().session);
   set({ busy: null, screenPreview: false, session: snap('QR_READY', 5) } as never);

@@ -43,7 +43,7 @@ beforeEach(() => {
   api.command.mockImplementation(async (cmd: { type: string }) => {
     const st = get().session?.status;
     if (st === 'QR_READY' && cmd.type === 'finish') return snap('FINISHED', 6);
-    throw new ApiError(409, 'INVALID_TRANSITION', `${cmd.type} not allowed in ${st}`);
+    return get().session; // rejected: the snapshot stays as it is
   });
   api.getSession.mockImplementation(async () => get().session);
   api.saveRegistration.mockImplementation(async (name: string, email: string) => ({ name, email }));

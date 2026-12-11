@@ -288,18 +288,11 @@ function onEnterState(prevStatus: SessionState | null, next: SessionSnapshot, pa
 
 /* ------------------------------------------------------------------ commands */
 
+/** A command the Langkah table rejects comes back as the unchanged snapshot, not an error. */
 export async function send(cmd: SessionCommand, opts: { timeoutMs?: number; requestId?: string; retries?: number } = {}): Promise<SessionSnapshot | null> {
-  try {
-    const snap = await api.command(cmd, opts);
-    applySnapshot(snap);
-    return snap;
-  } catch (e) {
-    if (e instanceof ApiError && e.code === 'INVALID_TRANSITION') {
-      await resync();
-      return null;
-    }
-    throw e;
-  }
+  const snap = await api.command(cmd, opts);
+  applySnapshot(snap);
+  return snap;
 }
 
 /** Keeps retrying through network outages (same request id → idempotent). */
