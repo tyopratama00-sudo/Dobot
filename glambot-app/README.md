@@ -1264,7 +1264,7 @@ curl -X POST http://localhost:8080/api/robot/done -H "Content-Type: application/
 
 ### Frontend blank saat akses via LAN IP
 - Pastikan Vite Go proxy reachable dari kiosk; buka booth via LAN IP pada port `5173`.
-- Restart `npm run dev` setelah ubah env
+- Restart `.\start.ps1 -Dev` setelah ubah env
 - Pastikan `allowedDevOrigins` di `next.config.ts` include IP Anda
 - Windows Firewall: allow TCP port 5173 + 8080
 

@@ -16,8 +16,7 @@
     "dev:admin": "npm run dev -w @photobooth/admin",
     "build": "npm run build -w @photobooth/booth && npm run build -w @photobooth/admin",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run",
-    "test:unit": "vitest run --project unit"
+    "test": "vitest run"
   },
   "devDependencies": {
     "@types/node": "^22.7.0",
