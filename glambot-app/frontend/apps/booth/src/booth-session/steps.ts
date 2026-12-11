@@ -1,4 +1,4 @@
-import { activePhotos, autoPick, canRetake, defaultEdit, type PhotoTemplate, type SessionCommand, type SessionSnapshot, type SessionState } from '@photobooth/shared';
+import { activePhotos, autoPick, canRetake, defaultEdit, screenForState, type BoothScreen, type PhotoTemplate, type SessionCommand, type SessionSnapshot, type SessionState } from '@photobooth/shared';
 
 /**
  * Langkah booth (GLOSSARY: Langkah, ADR 0005). Names are still the old status codes,
@@ -63,7 +63,9 @@ export type Effect =
   | { type: 'pollPayment' }
   /** Expire the Go session the visit had before this transition. */
   | { type: 'expireSession' }
-  | { type: 'render'; template: PhotoTemplate };
+  | { type: 'render'; template: PhotoTemplate }
+  /** Ask Go for the QR target of a strip it already has, then `gallery_ready`. */
+  | { type: 'galleryLinks' };
 
 export interface Transition {
   to: BoothStep;
@@ -101,6 +103,8 @@ interface Row {
   already?: BoothEventType[];
   /** Tujuan tombol Kembali. */
   back?: BoothStep;
+  /** Saat restart: where a saved snapshot of this Langkah resumes; none keeps it. */
+  restart?: (s: SessionSnapshot) => Transition;
 }
 
 function templateFor(s: SessionSnapshot, templates: PhotoTemplate[]): PhotoTemplate {
@@ -117,8 +121,8 @@ function toRendering(s: SessionSnapshot, _e: BoothEvent, ctx: StepContext): Tran
     slots = ids.map((photoId, slotIndex) => ({ slotIndex, photoId, edit: s.slots[slotIndex]?.edit ?? defaultEdit() }));
   }
   return {
-    to: 'RENDERING',
-    patch: { templateId: t.id, slots, print: { jobId: '', status: 'RENDERING', progress: 0, copies: s.quantity, error: null, userMessage: null } },
+    to: 'COMPOSING',
+    patch: { templateId: t.id, slots, print: { jobId: '', status: 'RENDERING', progress: 0, copies: s.quantity, error: null, userMessage: null, stripSent: false } },
     after: [{ type: 'render', template: t }],
   };
 }
@@ -183,7 +187,11 @@ const TABLE: Partial<Record<BoothStep, Row>> = {
     already: ['payment_failed'],
   },
   CANCELLED: { already: ['cancel'] },
-  QR_READY: { on: { finish: () => ({ to: 'FINISHED' }) } },
+  QR_READY: {
+    // After a restart the QR opens before Go has answered with the link.
+    on: { finish: () => ({ to: 'FINISHED' }), gallery_ready: (s, e, ctx) => (s.gallery ? null : galleryReady(s, e, ctx)) },
+    already: ['gallery_ready'],
+  },
   FINISHED: { already: ['finish'] },
   PAYMENT_SUCCESS: {
     // Paid: pick the frame first; its slot ratio drives the capture preview.
@@ -244,26 +252,39 @@ const TABLE: Partial<Record<BoothStep, Row>> = {
     already: ['edit_done'],
     back: 'EDITING',
   },
-  RENDERING: {
+  /**
+   * Menyusun hasil: render, print and their outcome are print.status. Once the strip is on the Go
+   * session (stripSent) a restart opens the QR and never prints again (ADR 0005); before that it
+   * goes back to Pratinjau, which composes and prints anew.
+   */
+  COMPOSING: {
     on: {
-      // Digital only: nothing to print, the Langkah waits for the gallery link.
-      composed: (s) => (s.quantity > 0 ? { to: 'PRINTING', patch: { print: printing(s, { status: 'PRINTING', progress: 30 }) } } : null),
+      // Digital only: nothing to print, print.status stays RENDERING until the gallery link.
+      composed: (s) =>
+        s.print?.stripSent ? null : { to: 'COMPOSING', patch: { print: printing(s, s.quantity > 0 ? { status: 'PRINTING', progress: 30, stripSent: true } : { stripSent: true }) } },
       render_failed: (s, e) => ({ to: 'ERROR', patch: { print: printing(s, { status: 'FAILED', error: e.error, userMessage: e.userMessage }) } }),
-      gallery_ready: (s, e, ctx) => (s.quantity > 0 ? null : galleryReady(s, e, ctx)),
-    },
-    already: ['confirm', 'auto_complete', 'composed'],
-  },
-  PRINTING: {
-    on: {
-      printed: (s) => ({ to: 'PRINT_SUCCESS', patch: { print: printing(s, { status: 'COMPLETED', progress: 100 }) } }),
+      printed: (s) => (s.print?.status === 'PRINTING' ? { to: 'COMPOSING', patch: { print: printing(s, { status: 'COMPLETED', progress: 100 }) } } : null),
       // Raw printer error stays in print.error for staff; the customer gets plain words.
-      print_failed: (s, e) => ({ to: 'PRINT_FAILED', patch: { print: printing(s, { status: 'FAILED', error: e.error, userMessage: e.userMessage }) } }),
+      print_failed: (s, e) =>
+        s.print?.status === 'PRINTING' ? { to: 'COMPOSING', patch: { print: printing(s, { status: 'FAILED', error: e.error, userMessage: e.userMessage }) } } : null,
+      gallery_ready: (s, e, ctx) => (s.print?.stripSent ? galleryReady(s, e, ctx) : null),
     },
-    already: ['confirm', 'auto_complete', 'composed'],
+    already: ['confirm', 'auto_complete', 'composed', 'printed', 'print_failed'],
+    restart: (s) =>
+      s.print?.stripSent ? { to: 'QR_READY', after: [{ type: 'galleryLinks' }] } : { to: 'FINAL_PREVIEW', patch: { print: null } },
   },
-  PRINT_SUCCESS: { on: { gallery_ready: galleryReady }, already: ['confirm', 'auto_complete', 'printed'] },
-  PRINT_FAILED: { on: { gallery_ready: galleryReady }, already: ['confirm', 'auto_complete', 'print_failed'] },
 };
+
+/** The screen of a Langkah. A digital-only package has nothing to print: it shows the QR while composing. */
+export function screenOf(s: SessionSnapshot): BoothScreen {
+  if (s.status === 'COMPOSING' && s.quantity === 0) return 'qr';
+  return screenForState(s.status);
+}
+
+/** Where a saved Langkah resumes after the booth restarts; null: where it was. */
+export function restartOf(s: SessionSnapshot): Transition | null {
+  return TABLE[s.status]?.restart?.(s) ?? null;
+}
 
 export type Decision = { kind: 'changed'; transition: Transition } | { kind: 'already' } | { kind: 'rejected' };
 

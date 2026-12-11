@@ -47,6 +47,8 @@ export interface PrintDTO {
   copies: number;
   error: string | null;
   userMessage: string | null;
+  /** The strip is saved on the Go session: a restart then opens the QR instead of printing it again (ADR 0005). */
+  stripSent?: boolean;
 }
 
 export interface GalleryDTO {

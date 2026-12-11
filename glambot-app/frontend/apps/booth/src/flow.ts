@@ -270,9 +270,6 @@ function onEnterState(prevStatus: SessionState | null, next: SessionSnapshot, pa
       if (next.status === 'FINAL_PREVIEW' && (recovering || prevStatus !== 'EDITING'))
         patch.edits = Object.fromEntries(next.slots.map((x) => [x.slotIndex, x.edit]));
       break;
-    case 'PRINT_FAILED':
-      patch.holdPrintUntil = Date.now() + 6500;
-      break;
     case 'CANCELLED':
     case 'EXPIRED':
       setTimeout(resetToWelcome, 0);
@@ -996,7 +993,6 @@ export function resetToWelcome() {
   set({
     session: null,
     entering: false,
-    holdPrintUntil: 0,
     qty: 1,
     payBusy: false,
     payError: null,

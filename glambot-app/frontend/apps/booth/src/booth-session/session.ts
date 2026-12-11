@@ -1,6 +1,6 @@
 import { isTerminal, type PhotoTemplate, type RegistrationDTO, type SessionSnapshot } from '@photobooth/shared';
 
-import { decide, type BoothEvent, type Decision, type Effect, type PendingRegistration } from './steps';
+import { decide, restartOf, type BoothEvent, type Decision, type Effect, type PendingRegistration } from './steps';
 
 /** Go backend, as far as the Langkah table needs it. */
 export interface BackendPort {
@@ -28,6 +28,11 @@ export interface BackendPort {
 /** Go order states that end a QR without payment. */
 const GO_ORDER_FAILED = new Set(['failed', 'expired', 'cancel', 'deny']);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** The print screen stays this long after a print failure, so the customer reads it before the QR. */
+const PRINT_FAILED_HOLD_MS = 6500;
+/** And this long after a print that went out, before the QR. */
+const PRINTED_HOLD_MS = 2500;
+const GALLERY_LINK_TTL_MS = 864e5;
 const failure = (e: unknown) => ({ error: (e as Error).message, userMessage: (e as { userMessage?: string }).userMessage ?? null });
 
 export interface KeyValueStorage {
@@ -91,6 +96,11 @@ export class BoothSession {
       this.goId = opts.initial.goId;
       this.orderId = opts.initial.orderId;
       this.pendingRegistration = opts.initial.pendingRegistration ?? null;
+      const t = restartOf(this.snapshot);
+      if (t) {
+        this.patch({ ...t.patch, status: t.to });
+        for (const fx of t.after ?? []) void this.effect(fx);
+      }
     }
   }
 
@@ -196,6 +206,8 @@ export class BoothSession {
         return;
       case 'render':
         return this.render(fx.template);
+      case 'galleryLinks':
+        return this.galleryLinks(goId);
     }
   }
 
@@ -271,14 +283,27 @@ export class BoothSession {
       try {
         await this.opts.backend.print(goId!);
         if ((await this.dispatch({ type: 'printed', sessionId })).outcome === 'rejected') return;
-        await sleep(2500);
+        await sleep(PRINTED_HOLD_MS);
       } catch (e) {
         console.warn('[print] failed:', (e as Error).message);
         if ((await this.dispatch({ type: 'print_failed', sessionId, ...failure(e) })).outcome === 'rejected') return;
+        // The QR waits until the customer has seen the print failure.
+        await sleep(PRINT_FAILED_HOLD_MS);
       }
     }
+    await this.galleryReady(sessionId, links);
+  }
+
+  /** QR target of a strip Go already has (a restart after it was sent): no compose, no print. */
+  private async galleryLinks(goId: string | null) {
+    const s = this.snapshot;
+    if (!s || !goId) return;
+    await this.galleryReady(s.id, this.opts.backend.galleryLinks(goId));
+  }
+
+  private async galleryReady(sessionId: string, links: Promise<{ url: string; preview?: string }>) {
     const { url, preview } = await links;
-    await this.dispatch({ type: 'gallery_ready', sessionId, url, preview, expiresAt: new Date(Date.now() + 864e5).toISOString() });
+    await this.dispatch({ type: 'gallery_ready', sessionId, url, preview, expiresAt: new Date(Date.now() + GALLERY_LINK_TTL_MS).toISOString() });
   }
 
   /**

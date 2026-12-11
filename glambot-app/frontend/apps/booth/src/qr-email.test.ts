@@ -47,7 +47,7 @@ beforeEach(() => {
   });
   api.getSession.mockImplementation(async () => get().session);
   api.saveRegistration.mockImplementation(async (name: string, email: string) => ({ name, email }));
-  set({ busy: null, notice: null, screenPreview: null, entering: false, holdPrintUntil: 0, clientError: null, timerFrom: 0, session: snap('QR_READY', 5) } as never);
+  set({ busy: null, notice: null, screenPreview: null, entering: false, clientError: null, timerFrom: 0, session: snap('QR_READY', 5) } as never);
 });
 
 afterEach(() => {

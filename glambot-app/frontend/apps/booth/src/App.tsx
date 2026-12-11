@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { UNPAID_STATES, type BoothScreen } from '@photobooth/shared';
 import { currentScreen, get, set, useBooth, type BoothState } from './store';
 import { boot, onIdleTimeout } from './flow';
@@ -46,6 +46,7 @@ const HOLDS = ['hold_1', 'hold_2', 'hold_4'];
 function useScreenVoice(screen: BoothScreen | 'maintenance') {
   const status = useBooth((s) => s.session?.status);
   const quantity = useBooth((s) => s.session?.quantity ?? 0);
+  const printed = useBooth((s) => s.session?.status === 'COMPOSING' && s.session.print?.status === 'COMPLETED');
   const expired = useBooth((s) => s.session?.payment?.status === 'EXPIRED');
   const online = useBooth((s) => s.online);
   const idle = useBooth((s) => s.timer?.mode === 'limit' && s.timer.left <= (s.config?.timeouts.warningSeconds ?? 15));
@@ -60,11 +61,11 @@ function useScreenVoice(screen: BoothScreen | 'maintenance') {
     }
     if (status === 'PAYMENT_SUCCESS') voice('pay_ok');
     else if (status === 'PAYMENT_FAILED') voice(expired ? 'pay_qr_expired' : 'pay_retry');
-    else if (status === 'PRINT_SUCCESS' && printDoneCue(quantity)) voice(printDoneCue(quantity)!);
+    else if (printed && printDoneCue(quantity)) voice(printDoneCue(quantity)!);
     // Countdown audio must start with the on-screen digits, so it cuts pay_ok.
     else if (changed && screen === 'ready') voice('countdown');
     else if (changed && SCREEN_VOICE[screen]) voiceOnScreen(SCREEN_VOICE[screen]!);
-  }, [screen, status, expired, quantity]);
+  }, [screen, status, expired, quantity, printed]);
   // Session: announce the next angle while the robot moves, then the pose tip.
   const c = useBooth((s) => s.capture);
   const angles = useBooth((s) => s.session?.plan.angles ?? 0);
@@ -258,7 +259,6 @@ export function App() {
   const booted = useBooth((s) => s.booted);
   const bootError = useBooth((s) => s.bootError);
   const screen = useBooth((s) => currentScreen(s));
-  const holdUntil = useBooth((s) => s.holdPrintUntil);
   const capture = useBooth((s) => s.capture);
   const shotsPerAngle = useBooth((s) => s.session?.plan.shotsPerAngle ?? 2);
   const sessionId = useBooth((s) => s.session?.id ?? '');
@@ -266,21 +266,12 @@ export function App() {
   const maintenance = useBooth(
     (s) => !s.session && !s.entering && ((s.health && !s.health.acceptingSessions) || (s.config?.camera.mode === 'browser' && s.cameraState === 'error')),
   );
-  const [, force] = useReducer((x: number) => x + 1, 0);
 
   useEffect(() => {
     void boot();
   }, []);
   useTimer();
   useScreenVoice(maintenance ? 'maintenance' : screen);
-
-  // Re-evaluate the screen when a "hold" (print failure message) ends.
-  useEffect(() => {
-    const ms = holdUntil - Date.now();
-    if (ms <= 0) return;
-    const t = setTimeout(force, ms + 20);
-    return () => clearTimeout(t);
-  }, [holdUntil]);
 
   // prototype syncRob(): keep the floating mascot in step with the screen / pose
   useEffect(() => {

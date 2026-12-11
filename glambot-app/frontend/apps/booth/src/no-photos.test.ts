@@ -33,7 +33,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   api.config.mockReturnValue(new Promise(() => undefined));
   api.health.mockReturnValue(new Promise(() => undefined));
-  set({ busy: null, notice: null, screenPreview: null, entering: false, holdPrintUntil: 0, clientError: null, session: snap('ROBOT_MOVING', 5) } as never);
+  set({ busy: null, notice: null, screenPreview: null, entering: false, clientError: null, session: snap('ROBOT_MOVING', 5) } as never);
 });
 
 afterEach(() => vi.useRealTimers());

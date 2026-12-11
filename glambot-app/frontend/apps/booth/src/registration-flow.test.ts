@@ -43,7 +43,7 @@ beforeEach(() => {
     return get().session; // rejected: the snapshot stays as it is
   });
   api.getSession.mockImplementation(async () => get().session);
-  set({ busy: null, notice: null, screenPreview: null, entering: false, holdPrintUntil: 0, clientError: null, session: snap('REGISTRATION', 5) } as never);
+  set({ busy: null, notice: null, screenPreview: null, entering: false, clientError: null, session: snap('REGISTRATION', 5) } as never);
 });
 
 test('a session in REGISTRATION shows the registration screen', () => {

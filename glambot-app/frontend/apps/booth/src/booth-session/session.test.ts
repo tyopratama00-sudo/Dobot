@@ -2,6 +2,7 @@ import { DEFAULT_TEMPLATES, type SessionSnapshot, type SessionState } from '@pho
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 import { BoothSession, readSaved, type BackendPort } from './session';
+import { screenOf } from './steps';
 
 /** Go backend as the booth sees it: records every call, answers at once unless told otherwise. */
 function fakeGo() {
@@ -218,8 +219,8 @@ test('from Review the customer picks photos, edits them, previews and confirms, 
   expect(b.session.snapshot?.slots[1].edit.zoom).toBe(1.5);
 
   const r = await b.session.dispatch({ type: 'confirm' });
-  expect(r.snapshot?.status).toBe('RENDERING');
-  expect(r.snapshot?.print).toMatchObject({ status: 'RENDERING', copies: 1 });
+  expect(r.snapshot?.status).toBe('COMPOSING');
+  expect(r.snapshot?.print).toMatchObject({ status: 'RENDERING', copies: 1, stripSent: false });
   expect(b.go.of('compose')).toEqual([['compose', 'go-1', template.id]]);
   expect((await b.session.dispatch({ type: 'confirm' })).outcome).toBe('already');
   expect(b.go.of('compose')).toHaveLength(1);
@@ -252,7 +253,7 @@ test('the idle timeout fills the frame from the shot photos and renders', async 
 
   const r = await b.session.dispatch({ type: 'auto_complete' });
 
-  expect(r.snapshot?.status).toBe('RENDERING');
+  expect(r.snapshot?.status).toBe('COMPOSING');
   expect(r.snapshot?.templateId).toBe(template.id);
   expect(r.snapshot?.slots).toHaveLength(template.photoCount);
   expect(b.go.of('compose')).toEqual([['compose', 'go-1', template.id]]);
@@ -522,8 +523,10 @@ test('confirm composes, prints and opens the QR with the gallery link', async ()
   const b = booth('FINAL_PREVIEW', toPrint);
 
   await b.session.dispatch({ type: 'confirm' });
+  expect(screenOf(b.session.snapshot!)).toBe('print');
   await vi.advanceTimersByTimeAsync(0);
-  expect(b.step()).toBe('PRINT_SUCCESS');
+  expect(b.step()).toBe('COMPOSING');
+  expect(b.session.snapshot?.print).toMatchObject({ status: 'COMPLETED', stripSent: true });
   expect(b.go.of('print')).toEqual([['print', 'go-1']]);
 
   await vi.advanceTimersByTimeAsync(2500);
@@ -531,31 +534,67 @@ test('confirm composes, prints and opens the QR with the gallery link', async ()
   expect(b.session.snapshot?.gallery).toMatchObject({ url: 'https://drive/go-1', preview: '/strip.gif', expiresAt: '2026-12-12T10:00:02.500Z' });
 });
 
-test('a failed print still goes on to the QR, with words the customer understands', async () => {
+test('a failed print holds the print screen for 6.5 s, then goes on to the QR, with words the customer understands', async () => {
   const b = booth('FINAL_PREVIEW', toPrint);
   b.go.printError = Object.assign(new Error('printer out of paper'), { userMessage: 'Printer sedang bermasalah.' });
-  const seen: (string | undefined)[] = [];
-  b.session.subscribe((s) => seen.push(s.status));
+  const printStatus: (string | undefined)[] = [];
+  b.session.subscribe((s) => printStatus.push(s.print?.status));
   vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
   await b.session.dispatch({ type: 'confirm' });
-  await vi.advanceTimersByTimeAsync(0);
+  await vi.advanceTimersByTimeAsync(6499);
+  expect(b.step()).toBe('COMPOSING');
+  expect(screenOf(b.session.snapshot!)).toBe('print');
+  expect(b.session.snapshot?.print).toMatchObject({ status: 'FAILED', error: 'printer out of paper', userMessage: 'Printer sedang bermasalah.' });
 
-  expect(seen).toEqual(['RENDERING', 'PRINTING', 'PRINT_FAILED', 'QR_READY']);
-  expect(b.session.snapshot?.print).toMatchObject({ status: 'FAILED', error: 'printer out of paper' });
-  expect(b.session.snapshot?.print?.userMessage).toBe('Printer sedang bermasalah.');
+  await vi.advanceTimersByTimeAsync(1);
+  expect(b.step()).toBe('QR_READY');
+  expect(printStatus).toEqual(['RENDERING', 'PRINTING', 'FAILED', 'FAILED']);
 });
 
-test('a digital-only package never calls the printer and goes straight to the QR', async () => {
+test('a digital-only package shows the QR screen while composing and never calls the printer', async () => {
   const b = booth('FINAL_PREVIEW', { ...toPrint, quantity: 0 });
-  const seen: (string | undefined)[] = [];
-  b.session.subscribe((s) => seen.push(s.status));
 
   await b.session.dispatch({ type: 'confirm' });
+  expect(b.step()).toBe('COMPOSING');
+  expect(screenOf(b.session.snapshot!)).toBe('qr');
+
+  await vi.advanceTimersByTimeAsync(0);
+  expect(b.step()).toBe('QR_READY');
+  expect(b.go.of('print')).toEqual([]);
+});
+
+/* ---- restart di Menyusun hasil */
+
+test('a restart in Menyusun hasil before the strip reached Go goes back to Pratinjau', async () => {
+  const b = booth('FINAL_PREVIEW', toPrint);
+  b.go.onCompose = () => new Promise(() => undefined);
+  await b.session.dispatch({ type: 'confirm' });
+
+  const after = new BoothSession({ backend: b.go.backend, storage: b.storage, templates: () => [template], initial: readSaved(b.storage) });
   await vi.advanceTimersByTimeAsync(0);
 
-  expect(seen).toEqual(['RENDERING', 'QR_READY']);
-  expect(b.go.of('print')).toEqual([]);
+  expect(after.snapshot?.status).toBe('FINAL_PREVIEW');
+  expect(after.snapshot?.print).toBeNull();
+  expect(readSaved(b.storage)?.snap.status).toBe('FINAL_PREVIEW');
+});
+
+test('a restart after the strip reached Go opens the QR without printing again', async () => {
+  const b = booth('FINAL_PREVIEW', toPrint);
+  b.go.backend.print = async (goId) => {
+    b.go.calls.push(['print', goId]);
+    await new Promise(() => undefined);
+  };
+  await b.session.dispatch({ type: 'confirm' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(b.session.snapshot?.print?.stripSent).toBe(true);
+
+  const after = new BoothSession({ backend: b.go.backend, storage: b.storage, templates: () => [template], initial: readSaved(b.storage) });
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect(after.snapshot?.status).toBe('QR_READY');
+  expect(after.snapshot?.gallery).toMatchObject({ url: 'https://drive/go-1' });
+  expect(b.go.of('print')).toHaveLength(1);
 });
 
 test('without a Go session the strip cannot be saved, and the customer is told so', async () => {

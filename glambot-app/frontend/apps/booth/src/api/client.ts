@@ -304,12 +304,16 @@ class Api {
     const saved = readSaved(browserStorage);
     let initial: Saved | null = null;
     if (saved) {
+      // Saved before Menyusun hasil was one Langkah: from PRINTING on, Go already had the strip.
+      const old = saved.snap.status as string;
+      if (['RENDERING', 'PRINTING', 'PRINT_SUCCESS', 'PRINT_FAILED'].includes(old))
+        saved.snap = { ...saved.snap, status: 'COMPOSING', print: saved.snap.print && { ...saved.snap.print, stripSent: old !== 'RENDERING' } };
       const st = saved.snap.status;
-      // Restart mid-flow: capture re-observes the robot, a half-done render is redone.
+      // Restart mid-flow: capture re-observes the robot (Menyusun hasil: see its row in the Langkah table).
       // A cut-off retake returns to Review (its chance is already spent).
       // A paid REGISTRATION was saved by the booth before registration moved ahead of the
       // package: that customer already paid, so carry on from the paid ticket.
-      const status: SessionState = st === 'REGISTRATION' && saved.snap.paidAt ? 'PAYMENT_SUCCESS' : st === 'RETAKE' || st === 'SESSION_COMPLETE' ? 'REVIEW' : CAPTURE_STATES.has(st) ? 'READY' : ['RENDERING', 'PRINTING'].includes(st) ? 'FINAL_PREVIEW' : st;
+      const status: SessionState = st === 'REGISTRATION' && saved.snap.paidAt ? 'PAYMENT_SUCCESS' : st === 'RETAKE' || st === 'SESSION_COMPLETE' ? 'REVIEW' : CAPTURE_STATES.has(st) ? 'READY' : st;
       initial = { ...saved, snap: { ...saved.snap, status } };
       this.sessionId = saved.snap.id;
       this.token = 'local';

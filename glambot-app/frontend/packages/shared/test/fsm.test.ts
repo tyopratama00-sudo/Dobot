@@ -50,10 +50,7 @@ describe('session state machine', () => {
       ['FRAME_CHOSEN', 'PHOTO_SELECTION'],
       ['PHOTOS_CHOSEN', 'EDITING'],
       ['EDIT_DONE', 'FINAL_PREVIEW'],
-      ['CONFIRM', 'RENDERING'],
-      ['RENDER_DONE', 'PRINTING'],
-      ['PRINT_DONE', 'PRINT_SUCCESS'],
-      ['GENERATE_GALLERY', 'GENERATING_GALLERY'],
+      ['CONFIRM', 'COMPOSING'],
       ['GALLERY_READY', 'QR_READY'],
       ['FINISH', 'FINISHED'],
       ['RESET', 'RESETTING'],
@@ -69,7 +66,7 @@ describe('session state machine', () => {
   it('rejects invalid transitions (repeated clicks cannot corrupt the session)', () => {
     expect(() => transition('IDLE', 'CONFIRM')).toThrow(InvalidTransitionError);
     expect(canTransition('WAITING_PAYMENT', 'BEGIN')).toBe(false);
-    // double-confirm: second CONFIRM in RENDERING is rejected
+    // double-confirm: second CONFIRM in COMPOSING is rejected
     expect(canTransition(transition('FINAL_PREVIEW', 'CONFIRM'), 'CONFIRM')).toBe(false);
     // capture is impossible without payment
     expect(canTransition('SELECT_PRINT', 'MOVE_ROBOT')).toBe(false);
@@ -81,17 +78,11 @@ describe('session state machine', () => {
     expect(transition('RETAKE', 'MOVE_ROBOT')).toBe('ROBOT_MOVING');
     expect(transition('CAPTURING', 'CAPTURE_FAILED')).toBe('POSE_GUIDANCE');
     expect(transition('PHOTO_SELECTION', 'BACK')).toBe('FRAME_SELECTION');
-    expect(transition('EDITING', 'AUTO_COMPLETE')).toBe('RENDERING');
-    expect(transition('PRINTING', 'PRINT_FAILED')).toBe('PRINT_FAILED');
-    expect(transition('PRINT_FAILED', 'GENERATE_GALLERY')).toBe('GENERATING_GALLERY');
+    expect(transition('EDITING', 'AUTO_COMPLETE')).toBe('COMPOSING');
+    expect(transition('COMPOSING', 'RENDER_FAILED')).toBe('ERROR');
     expect(transition('PAYMENT_FAILED', 'PAYMENT_CONFIRMED')).toBe('PAYMENT_SUCCESS');
     expect(nextState('EDITING', 'FAIL')).toBe('ERROR');
     expect(nextState('FINISHED', 'FAIL')).toBeNull();
-  });
-
-  it('sends digital-only output from render straight to gallery, without print state', () => {
-    expect(transition('RENDERING', 'RENDER_DONE_DIGITAL')).toBe('GENERATING_GALLERY');
-    expect(canTransition('GENERATING_GALLERY', 'GALLERY_READY')).toBe(true);
   });
 
   it('puts registration between MULAI and the package', () => {
