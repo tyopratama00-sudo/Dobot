@@ -402,7 +402,7 @@ async function requestPayment(q: number) {
     if (st === 'PAYMENT_FAILED') await send({ type: 'retry_payment' });
     const snap = await api.payment(q);
     if (freeModeOutdated(get().config, snap.status)) {
-      applySnapshot(api.abandonPayment());
+      applySnapshot(await api.abandonPayment());
       set({ payBusy: false, payError: 'Pengaturan harga baru saja berubah. Coba lagi, ya.' });
       voice('pay_busy');
       // New config moves the customer off the free page when Free Mode really is off.

@@ -195,7 +195,6 @@ function frameToTemplate(f: GoFrame): PhotoTemplate {
 
 /* ------------------------------------------------------------------ local session */
 
-const PAID_FAIL = new Set(['failed', 'expired', 'cancel', 'deny']);
 const UNPAID: SessionState[] = ['SELECT_PRINT', 'WAITING_PAYMENT', 'PAYMENT_FAILED'];
 
 /** Read lazily: tests stub localStorage after this module loads. */
@@ -236,6 +235,37 @@ const goBackend: BackendPort = {
     if (typeof r?.whatsapp === 'string') registration.whatsapp = r.whatsapp;
     return registration;
   },
+  paymentStatus: (orderId) => go<{ status: string; paid: boolean }>('GET', `/api/payment/status/${encodeURIComponent(orderId)}`),
+  async compose(goId, t, s) {
+    try {
+      if (!goId) throw new Error('Sesi glambot tidak ditemukan');
+      const slots = [...s.slots].sort((a, b) => a.slotIndex - b.slotIndex);
+      const photos = slots.map((x) => s.photos.find((p) => p.id === x.photoId));
+      const edits = Object.fromEntries(slots.map((x) => [x.slotIndex, x.edit]));
+      const blob = await composeFrame(t, photos, edits, get().stickers);
+      const form = new FormData();
+      form.append('image', blob, 'strip.jpg');
+      form.append('sessionId', goId);
+      form.append('frameId', t.id);
+      form.append('photoIds', JSON.stringify(slots.map((x) => x.photoId)));
+      form.append('filter', slots[0]?.edit.filter ?? 'original');
+      form.append('slotTransforms', JSON.stringify(slots.map((x) => ({ scale: x.edit.zoom, angle: x.edit.rotation, offsetX: x.edit.x, offsetY: x.edit.y }))));
+      const composed = await go<{ preview_url?: string }>('POST', '/api/photo/compose', undefined, form, 60000);
+      return { previewUrl: composed?.preview_url };
+    } catch (e) {
+      throw Object.assign(new Error((e as Error).message), { userMessage: SAVE_PROBLEM.message });
+    }
+  },
+  async print(goId) {
+    try {
+      await go('POST', '/api/photo/print', { session_id: goId }, undefined, 60000);
+    } catch (e) {
+      // Raw printer error stays in print.error for staff; the customer gets plain words.
+      const msg = (e as Error).message;
+      throw Object.assign(new Error(msg), { userMessage: printProblem(msg).message });
+    }
+  },
+  galleryLinks,
 };
 
 class Api {
@@ -265,8 +295,6 @@ class Api {
   private plan = { readySeconds: DEFAULT_SETTINGS.session.readySeconds, retakeLimit: 2 };
   /** Admin "Registrasi pelanggan" (GET /api/config): a new session opens on REGISTRATION instead of SELECT_PRINT. */
   private registrationScreen = false;
-  private poll: ReturnType<typeof setInterval> | undefined;
-  private paySeq = 0;
   /** Safety cap for the robot sequence: package duration + 1 min grace. */
   get captureLimitMs() {
     return (this.packageDurationSecs + 60) * 1000;
@@ -286,20 +314,8 @@ class Api {
       this.sessionId = saved.snap.id;
       this.token = 'local';
     }
-    this.session = new BoothSession({
-      backend: goBackend,
-      local: {
-        stopPayment: () => {
-          this.stopPoll();
-          this.paySeq++;
-        },
-        render: (t) => void this.render(t),
-      },
-      storage: browserStorage,
-      templates: () => this.templates,
-      initial,
-    });
-    if (initial?.snap.status === 'WAITING_PAYMENT') this.startPoll();
+    this.session = new BoothSession({ backend: goBackend, storage: browserStorage, templates: () => this.templates, initial });
+    if (initial?.snap.status === 'WAITING_PAYMENT') this.session.pollPayment();
     if (saved?.snap.status === 'RETAKE') void go('POST', '/api/robot/disable').catch(() => undefined);
   }
 
@@ -429,143 +445,68 @@ class Api {
   async payment(quantity: number): Promise<SessionSnapshot> {
     if (!this.snap || !this.pkg) throw new ApiError(404, 'NOT_FOUND', 'Session not found');
     if (!UNPAID.includes(this.st)) throw new ApiError(409, 'INVALID_TRANSITION', `payment not allowed in ${this.st}`);
-    const seq = ++this.paySeq;
-    this.stopPoll();
+    const sessionId = this.snap.id;
+    const attempt = this.session.beginPaymentAttempt();
     this.expireGo();
     // Backend currently serves the create handler on /session/create; /session
     // returns 404 in the running API despite its route existing in source.
     const s = await go<GoSession>('POST', '/api/session/create', { packageId: this.pkg.id, printCount: quantity });
     const r = await go<{ transaction: GoTx; session: GoSession }>('POST', '/api/payment/create', { session_id: s.id }, undefined, 30000).catch((e) => {
-      void go('PATCH', `/api/session/${s.id}/status`, { status: 'expired' }).catch(() => undefined);
+      goBackend.expireSession(s.id);
       throw e;
     });
-    if (seq !== this.paySeq || !this.snap) {
-      void go('PATCH', `/api/session/${s.id}/status`, { status: 'expired' }).catch(() => undefined);
-      return this.snap!;
-    }
+    return this.paymentCreated(sessionId, attempt, s.id, quantity, r);
+  }
+
+  /**
+   * Hand Go's answer to the table. A request the visit no longer waits for (left, replaced by a
+   * newer one, another session) is rejected there, and its Go session expired here.
+   */
+  private async paymentCreated(sessionId: string, attempt: number, goId: string, quantity: number, r: { transaction: GoTx; session: GoSession }): Promise<SessionSnapshot> {
     if (!r.transaction?.midtrans_order_id || (!r.transaction.qris_raw_string && !r.transaction.qris_url && r.transaction.status !== 'paid')) {
-      void go('PATCH', `/api/session/${s.id}/status`, { status: 'expired' }).catch(() => undefined);
+      goBackend.expireSession(goId);
       throw new ApiError(502, 'INVALID_PAYMENT_RESPONSE', 'Backend tidak mengembalikan ID transaksi atau QRIS yang valid.');
     }
-    this.goId = s.id;
-    this.orderId = r.transaction.midtrans_order_id;
-    const paid = r.transaction.status === 'paid' || r.session.status === 'paid';
-    const now = new Date().toISOString();
-    const snap = this.emit({
-      code: s.id.slice(0, 8).toUpperCase(),
-      status: paid ? 'PAYMENT_SUCCESS' : 'WAITING_PAYMENT',
+    const { outcome, snapshot } = await this.session.dispatch({
+      type: 'payment_created',
+      sessionId,
+      attempt,
+      goId,
+      orderId: r.transaction.midtrans_order_id,
+      paid: r.transaction.status === 'paid' || r.session.status === 'paid',
       quantity,
       amount: r.session.final_price,
+      qrString: r.transaction.qris_raw_string || r.transaction.qris_url || '',
       expiresAt: r.session.expires_at,
-      paidAt: paid ? now : null,
-      payment: {
-        id: this.orderId,
-        provider: 'midtrans',
-        status: paid ? 'PAID' : 'PENDING',
-        amount: r.session.final_price,
-        quantity,
-        qrString: r.transaction.qris_raw_string || r.transaction.qris_url || '',
-        expiresAt: r.session.expires_at,
-        paidAt: paid ? now : null,
-      },
+      at: new Date().toISOString(),
     });
-    if (!paid) this.startPoll();
-    return snap;
+    if (outcome !== 'changed') goBackend.expireSession(goId);
+    return snapshot ?? this.snap!;
   }
 
   /** Drop the pending QR but keep the booth session, so the customer can try again. */
-  abandonPayment(): SessionSnapshot {
-    this.stopPoll();
-    this.paySeq++;
-    this.expireGo();
-    return this.emit({ status: 'SELECT_PRINT', payment: null });
+  async abandonPayment(): Promise<SessionSnapshot> {
+    return (await this.session.dispatch({ type: 'abandon_payment' })).snapshot ?? this.snap!;
   }
 
   async applyFreeVoucher(code: string, quantity: number): Promise<SessionSnapshot> {
     if (!this.snap || !this.pkg || !UNPAID.includes(this.st)) throw new ApiError(409, 'INVALID_TRANSITION', 'Voucher hanya bisa dipakai sebelum pembayaran');
-    const sessionId = await go<GoSession>('POST', '/api/session/create', { packageId: this.pkg.id, printCount: quantity }).then((s) => s.id);
-    if (!sessionId) throw new ApiError(409, 'INVALID_TRANSITION', 'Sesi pembayaran belum siap');
-    const result = await go<VoucherResult>('POST', '/api/voucher/apply', { session_id: sessionId, voucher_code: code });
+    const sessionId = this.snap.id;
+    const goId = await go<GoSession>('POST', '/api/session/create', { packageId: this.pkg.id, printCount: quantity }).then((s) => s.id);
+    if (!goId) throw new ApiError(409, 'INVALID_TRANSITION', 'Sesi pembayaran belum siap');
+    const result = await go<VoucherResult>('POST', '/api/voucher/apply', { session_id: goId, voucher_code: code });
     if (!result.valid) {
-      void go('PATCH', `/api/session/${sessionId}/status`, { status: 'expired' }).catch(() => undefined);
+      goBackend.expireSession(goId);
       throw new ApiError(400, 'INVALID_VOUCHER', result.message);
     }
-    const seq = ++this.paySeq;
-    this.stopPoll();
-    const previousGoId = this.goId;
-    const payment = await go<{ transaction: GoTx; session: GoSession }>('POST', '/api/payment/create', { session_id: sessionId }, undefined, 30000);
-    if (seq !== this.paySeq || !this.snap) {
-      void go('PATCH', `/api/session/${sessionId}/status`, { status: 'expired' }).catch(() => undefined);
-      return this.snap!;
-    }
-    if (!payment.transaction?.midtrans_order_id || (!payment.transaction.qris_raw_string && !payment.transaction.qris_url && payment.transaction.status !== 'paid'))
-      throw new ApiError(502, 'INVALID_PAYMENT_RESPONSE', 'Backend tidak mengembalikan ID transaksi atau QRIS yang valid.');
-    this.goId = sessionId;
-    this.orderId = payment.transaction.midtrans_order_id;
-    if (previousGoId) void go('PATCH', `/api/session/${previousGoId}/status`, { status: 'expired' }).catch(() => undefined);
-    const paid = payment.transaction.status === 'paid' || payment.session.status === 'paid';
-    const now = new Date().toISOString();
-    const snap = this.emit({
-      code: sessionId.slice(0, 8).toUpperCase(),
-      status: paid ? 'PAYMENT_SUCCESS' : 'WAITING_PAYMENT',
-      quantity,
-      amount: payment.session.final_price,
-      expiresAt: payment.session.expires_at,
-      paidAt: paid ? now : null,
-      payment: { id: payment.transaction.midtrans_order_id, provider: 'midtrans', status: paid ? 'PAID' : 'PENDING', amount: payment.session.final_price, quantity, qrString: payment.transaction.qris_raw_string || payment.transaction.qris_url || '', expiresAt: payment.session.expires_at, paidAt: paid ? now : null },
-    });
-    if (!paid) this.startPoll();
-    return snap;
-  }
-
-  private startPoll() {
-    this.stopPoll();
-    this.poll = setInterval(() => void this.checkPayment(), 3000);
-  }
-  private stopPoll() {
-    clearInterval(this.poll);
-    this.poll = undefined;
-  }
-  private async checkPayment() {
-    const orderId = this.orderId;
-    if (!orderId || this.st !== 'WAITING_PAYMENT') return this.stopPoll();
-    const pay = this.snap!.payment!;
-    if (Date.parse(pay.expiresAt) < Date.now()) {
-      this.stopPoll();
-      // Tanpa webhook: kesempatan terakhir menangkap bayar di detik-detik akhir.
-      const last = await go<{ status: string; paid: boolean }>('GET', `/api/payment/status/${encodeURIComponent(orderId)}`).catch(() => null);
-      if (orderId !== this.orderId || this.st !== 'WAITING_PAYMENT') return;
-      if (last?.paid || last?.status === 'paid') {
-        const now = new Date().toISOString();
-        this.emit({ status: 'PAYMENT_SUCCESS', paidAt: now, payment: { ...pay, status: 'PAID', paidAt: now } });
-        return;
-      }
-      this.emit({ status: 'PAYMENT_FAILED', payment: { ...pay, status: 'EXPIRED' } });
-      return;
-    }
-    try {
-      const r = await go<{ status: string; paid: boolean }>('GET', `/api/payment/status/${encodeURIComponent(orderId)}`);
-      if (orderId !== this.orderId || this.st !== 'WAITING_PAYMENT') return;
-      if (r.paid || r.status === 'paid') {
-        this.stopPoll();
-        const now = new Date().toISOString();
-        this.emit({ status: 'PAYMENT_SUCCESS', paidAt: now, payment: { ...pay, status: 'PAID', paidAt: now } });
-      } else if (PAID_FAIL.has(r.status)) {
-        this.stopPoll();
-        this.emit({ status: 'PAYMENT_FAILED', payment: { ...pay, status: r.status === 'expired' ? 'EXPIRED' : 'FAILED' } });
-      }
-    } catch (e) {
-      // A 404 means transaction row is gone (usually stale QR after DB reset).
-      // Stop polling; let customer create a fresh session/QR instead of waiting forever.
-      if (e instanceof ApiError && e.status === 404 && orderId === this.orderId && this.st === 'WAITING_PAYMENT') {
-        this.stopPoll();
-        this.emit({ status: 'PAYMENT_FAILED', payment: { ...pay, status: 'EXPIRED' } });
-      }
-    }
+    const attempt = this.session.beginPaymentAttempt();
+    // The QR on screen (if any) stays payable until the voucher's order replaces it.
+    const r = await go<{ transaction: GoTx; session: GoSession }>('POST', '/api/payment/create', { session_id: goId }, undefined, 30000);
+    return this.paymentCreated(sessionId, attempt, goId, quantity, r);
   }
 
   private expireGo() {
-    if (this.goId) void go('PATCH', `/api/session/${this.goId}/status`, { status: 'expired' }).catch(() => undefined);
+    if (this.goId) goBackend.expireSession(this.goId);
     this.goId = null;
     this.orderId = null;
   }
@@ -573,7 +514,7 @@ class Api {
   async mockPay(orderId: string): Promise<{ ok: boolean }> {
     if (!this.goId || !this.orderId || orderId !== this.orderId) throw new ApiError(404, 'NOT_FOUND', 'Transaksi testing tidak ditemukan');
     await go('POST', '/api/payment/test', { session_id: this.goId });
-    await this.checkPayment();
+    await this.session.checkPayment();
     return { ok: true };
   }
   /** Change the email later in the session (QR screen); see goBackend.saveRegistration. */
@@ -648,10 +589,7 @@ class Api {
         await sleep(1500); // the shot in flight lands in storage
         await this.refreshPhotos();
         // All angles stay listed; the ones never shot show as empty in Review.
-        return this.emit({ status: 'REVIEW', capture: { ...this.snap.capture, retakeAngle: null } });
-      case 'move':
-        if (st === 'READY') return this.emit({ status: 'ROBOT_MOVING', capture: { ...s.capture, angle: cmd.angle, shot: 0 } });
-        return s;
+        return (await this.session.dispatch({ type: 'angles_skipped', sessionId: s.id })).snapshot ?? s;
       case 'countdown':
       case 'capture':
       case 'capture_failed':
@@ -672,54 +610,6 @@ class Api {
     }
   }
 
-  /** compose (canvas → Go) → print → QR to the Go session GIF endpoint. */
-  private async render(t: PhotoTemplate) {
-    const id = this.sessionId;
-    const goId = this.goId;
-    const alive = () => this.sessionId === id && !!this.snap;
-    let links: Promise<{ url: string; preview?: string }> | null = null;
-    try {
-      if (!goId) throw new Error('Sesi glambot tidak ditemukan');
-      const s = this.snap!;
-      const slots = [...s.slots].sort((a, b) => a.slotIndex - b.slotIndex);
-      const photos = slots.map((x) => s.photos.find((p) => p.id === x.photoId));
-      const edits = Object.fromEntries(slots.map((x) => [x.slotIndex, x.edit]));
-      const blob = await composeFrame(t, photos, edits, get().stickers);
-      const form = new FormData();
-      form.append('image', blob, 'strip.jpg');
-      form.append('sessionId', goId);
-      form.append('frameId', t.id);
-      form.append('photoIds', JSON.stringify(slots.map((x) => x.photoId)));
-      form.append('filter', slots[0]?.edit.filter ?? 'original');
-      form.append('slotTransforms', JSON.stringify(slots.map((x) => ({ scale: x.edit.zoom, angle: x.edit.rotation, offsetX: x.edit.x, offsetY: x.edit.y }))));
-      const composed = await go<{ preview_url?: string }>('POST', '/api/photo/compose', undefined, form, 60000);
-      if (!alive()) return;
-      // Resolved alongside printing so the QR screen usually opens without waiting.
-      links = galleryLinks(goId, composed?.preview_url);
-      if (this.snap!.quantity > 0) this.emit({ status: 'PRINTING', print: { ...this.snap!.print!, status: 'PRINTING', progress: 30 } });
-    } catch (e) {
-      if (alive()) this.emit({ status: 'ERROR', print: { ...this.snap!.print!, status: 'FAILED', error: (e as Error).message, userMessage: SAVE_PROBLEM.message } });
-      return;
-    }
-    try {
-      // Digital only: backend prints print_count 0 as 1 copy, so never call it.
-      if (this.snap!.quantity > 0) await go('POST', '/api/photo/print', { session_id: goId }, undefined, 60000);
-      if (!alive()) return;
-      if (this.snap!.quantity > 0) {
-        this.emit({ status: 'PRINT_SUCCESS', print: { ...this.snap!.print!, status: 'COMPLETED', progress: 100 } });
-        await sleep(2500);
-      }
-    } catch (e) {
-      if (!alive()) return;
-      // Raw printer error stays in print.error for staff; the customer gets plain words.
-      const msg = (e as Error).message;
-      console.warn('[print] failed:', msg);
-      this.emit({ status: 'PRINT_FAILED', print: { ...this.snap!.print!, status: 'FAILED', error: msg, userMessage: printProblem(msg).message } });
-    }
-    const { url, preview } = await links!;
-    if (alive()) this.emit({ status: 'QR_READY', gallery: { url, preview, expiresAt: new Date(Date.now() + 864e5).toISOString() } });
-  }
-
   /** In-process "server push" (replaces the SSE stream). */
   subscribe(onSnapshot: (s: SessionSnapshot) => void): () => void {
     return this.session.subscribe(onSnapshot);
@@ -728,8 +618,6 @@ class Api {
   clear() {
     if (this.snap && CAPTURE_STATES.has(this.snap.status)) void go('POST', '/api/robot/disable').catch(() => undefined);
     if (this.snap && UNPAID.includes(this.snap.status)) this.expireGo();
-    this.stopPoll();
-    this.paySeq++;
     this.token = null;
     this.sessionId = null;
     this.session.clear();

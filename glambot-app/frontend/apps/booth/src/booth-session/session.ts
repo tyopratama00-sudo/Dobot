@@ -1,6 +1,6 @@
 import { isTerminal, type PhotoTemplate, type RegistrationDTO, type SessionSnapshot } from '@photobooth/shared';
 
-import { decide, type CustomerEvent, type Decision, type Effect, type PendingRegistration } from './steps';
+import { decide, type BoothEvent, type Decision, type Effect, type PendingRegistration } from './steps';
 
 /** Go backend, as far as the Langkah table needs it. */
 export interface BackendPort {
@@ -12,13 +12,23 @@ export interface BackendPort {
   enableRobot(only: number[]): Promise<void>;
   /** Rejects with an error carrying the HTTP `status` when the backend refuses it. */
   saveRegistration(goId: string, body: RegistrationDTO, timeoutMs?: number): Promise<RegistrationDTO>;
+  /** Rejects with an error carrying the HTTP `status` (404: Go no longer knows the order). */
+  paymentStatus(orderId: string): Promise<{ paid: boolean; status: string }>;
+  /**
+   * Draw the strip of `s` on `template` and save it on the Go session (none: it cannot be saved).
+   * Rejects with an error carrying the customer's words in `userMessage`; the raw message stays for staff.
+   */
+  compose(goId: string | null, template: PhotoTemplate, s: SessionSnapshot): Promise<{ previewUrl?: string }>;
+  /** Rejects like `compose`. */
+  print(goId: string): Promise<void>;
+  /** QR target and QR-screen preview; never rejects. */
+  galleryLinks(goId: string, strip?: string): Promise<{ url: string; preview?: string }>;
 }
 
-/** Work that still lives in the Api adapter (payment polling, render), not yet events. */
-export interface LocalPort {
-  stopPayment(): void;
-  render(template: PhotoTemplate): void;
-}
+/** Go order states that end a QR without payment. */
+const GO_ORDER_FAILED = new Set(['failed', 'expired', 'cancel', 'deny']);
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const failure = (e: unknown) => ({ error: (e as Error).message, userMessage: (e as { userMessage?: string }).userMessage ?? null });
 
 export interface KeyValueStorage {
   getItem(k: string): string | null;
@@ -49,7 +59,6 @@ export function readSaved(storage: KeyValueStorage): Saved | null {
 
 interface Options {
   backend: BackendPort;
-  local: LocalPort;
   storage: KeyValueStorage;
   templates: () => PhotoTemplate[];
   initial?: Saved | null;
@@ -70,6 +79,9 @@ export class BoothSession {
    */
   pendingRegistration: PendingRegistration | null = null;
   private flushing = false;
+  private poll: ReturnType<typeof setInterval> | undefined;
+  /** Bumped per payment request and when payment stops: only the newest request may land. */
+  private paymentAttempt = 0;
   private queue: Promise<unknown> = Promise.resolve();
   private listeners = new Set<(s: SessionSnapshot) => void>();
 
@@ -108,6 +120,7 @@ export class BoothSession {
   }
 
   clear() {
+    this.stopPayment();
     this.snapshot = null;
     this.goId = null;
     this.orderId = null;
@@ -120,16 +133,19 @@ export class BoothSession {
   }
 
   /** One event at a time, so a double tap sees the Langkah the first tap left. */
-  dispatch(e: CustomerEvent): Promise<{ outcome: Outcome; snapshot: SessionSnapshot | null }> {
+  dispatch(e: BoothEvent): Promise<{ outcome: Outcome; snapshot: SessionSnapshot | null }> {
     const run = this.queue.then(() => this.run(e));
     this.queue = run.catch(() => undefined);
     return run;
   }
 
-  private async run(e: CustomerEvent): Promise<{ outcome: Outcome; snapshot: SessionSnapshot | null }> {
+  private async run(e: BoothEvent): Promise<{ outcome: Outcome; snapshot: SessionSnapshot | null }> {
     const ctx = { templates: this.opts.templates() };
     const start = this.snapshot;
     if (!start) return this.reject(e);
+    // A result of work an earlier session (or an older payment request) started.
+    if ('sessionId' in e && e.sessionId !== start.id) return this.reject(e);
+    if (e.type === 'payment_created' && e.attempt !== this.paymentAttempt) return this.reject(e);
     let d = decide(start, e, ctx);
     if (d.kind === 'changed' && d.transition.before?.length) {
       for (const fx of d.transition.before) await this.effect(fx);
@@ -146,19 +162,23 @@ export class BoothSession {
       this.goId = null;
       this.orderId = null;
     }
+    if (t.go) {
+      this.goId = t.go.goId;
+      this.orderId = t.go.orderId;
+    }
     const snapshot = this.patch({ ...t.patch, status: t.to });
     for (const fx of t.after ?? []) void this.effect(fx, goId);
     return { outcome: 'changed', snapshot };
   }
 
-  private reject(e: CustomerEvent) {
+  private reject(e: BoothEvent) {
     console.info(`[booth] ${e.type} ignored in ${this.snapshot?.status ?? 'no session'}`);
     return { outcome: 'rejected' as const, snapshot: this.snapshot };
   }
 
   /** `goId`: the Go session the visit had when the event arrived. */
   private async effect(fx: Effect, goId = this.goId): Promise<void> {
-    const { backend, local } = this.opts;
+    const { backend } = this.opts;
     switch (fx.type) {
       case 'flushRegistration':
         return this.flushRegistration();
@@ -168,13 +188,97 @@ export class BoothSession {
         if (goId) backend.startShooting(goId);
         return;
       case 'stopPayment':
-        return local.stopPayment();
+        return this.stopPayment();
+      case 'pollPayment':
+        return this.pollPayment();
       case 'expireSession':
         if (goId) backend.expireSession(goId);
         return;
       case 'render':
-        return local.render(fx.template);
+        return this.render(fx.template);
     }
+  }
+
+  /**
+   * Call before asking Go for a payment; its `payment_created` must carry the number. The QR on
+   * screen is no longer polled: the new order replaces it.
+   */
+  beginPaymentAttempt(): number {
+    clearInterval(this.poll);
+    return ++this.paymentAttempt;
+  }
+
+  /** Poll Go every 3 s while the QR on screen waits to be paid. */
+  pollPayment() {
+    clearInterval(this.poll);
+    this.poll = setInterval(() => void this.checkPayment(), 3000);
+  }
+
+  private stopPayment() {
+    clearInterval(this.poll);
+    this.poll = undefined;
+    this.paymentAttempt++;
+  }
+
+  /** Ask Go once about the QR on screen and dispatch what it says. */
+  async checkPayment(): Promise<void> {
+    const s = this.snapshot;
+    const orderId = this.orderId;
+    if (!s || !orderId || s.status !== 'WAITING_PAYMENT' || !s.payment) {
+      clearInterval(this.poll);
+      return;
+    }
+    const base = { sessionId: s.id, orderId };
+    // No webhook: past expiry, one last check catches a payment made in the final seconds.
+    const expired = Date.parse(s.payment.expiresAt) < Date.now();
+    if (expired) clearInterval(this.poll);
+    let r: { paid: boolean; status: string } | null;
+    try {
+      r = await this.opts.backend.paymentStatus(orderId);
+    } catch (e) {
+      // 404: the transaction row is gone (usually a stale QR after a DB reset); let the customer get a new QR.
+      if (!expired && (e as { status?: unknown }).status !== 404) return;
+      r = null;
+    }
+    // The order was replaced or dropped while Go answered.
+    if (orderId !== this.orderId) return;
+    if (r?.paid || r?.status === 'paid') await this.dispatch({ type: 'payment_confirmed', ...base, at: new Date().toISOString() });
+    else if (expired || !r) await this.dispatch({ type: 'payment_failed', ...base, status: 'EXPIRED' });
+    else if (GO_ORDER_FAILED.has(r.status)) await this.dispatch({ type: 'payment_failed', ...base, status: r.status === 'expired' ? 'EXPIRED' : 'FAILED' });
+  }
+
+  /**
+   * compose (canvas → Go) → print → QR to the session gallery. Each result is an event of this
+   * session: once the visit has moved on, the next step (printing above all) is not taken.
+   */
+  private async render(t: PhotoTemplate) {
+    const s = this.snapshot!;
+    const goId = this.goId;
+    const sessionId = s.id;
+    let links: Promise<{ url: string; preview?: string }>;
+    try {
+      const { previewUrl } = await this.opts.backend.compose(goId, t, s);
+      // compose only succeeds on a Go session.
+      // Resolved alongside printing so the QR screen usually opens without waiting.
+      links = this.opts.backend.galleryLinks(goId!, previewUrl);
+    } catch (e) {
+      await this.dispatch({ type: 'render_failed', sessionId, ...failure(e) });
+      return;
+    }
+    if ((await this.dispatch({ type: 'composed', sessionId })).outcome === 'rejected') return;
+    // Digital only: Go prints print_count 0 as 1 copy, so never call it.
+    if (s.quantity > 0) {
+      try {
+        await this.opts.backend.print(goId!);
+        if ((await this.dispatch({ type: 'printed', sessionId })).outcome === 'rejected') return;
+        await sleep(2500);
+      } catch (e) {
+        console.warn('[print] failed:', (e as Error).message);
+        if ((await this.dispatch({ type: 'print_failed', sessionId, ...failure(e) })).outcome === 'rejected') return;
+      }
+    }
+    const { url, preview } = await links;
+    await this.dispatch({ type: 'gallery_ready', sessionId, url, preview, expiresAt: new Date(Date.now() + 864e5).toISOString() });
   }
 
   /**

@@ -1,13 +1,38 @@
 import { DEFAULT_TEMPLATES, type SessionSnapshot, type SessionState } from '@photobooth/shared';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
-import { BoothSession, readSaved, type BackendPort, type LocalPort } from './session';
+import { BoothSession, readSaved, type BackendPort } from './session';
 
-/** Go backend as the booth sees it: records every call, answers at once. */
+/** Go backend as the booth sees it: records every call, answers at once unless told otherwise. */
 function fakeGo() {
   const calls: unknown[][] = [];
   let robotReady = true;
+  const hooks = {
+    onCompose: (_s: SessionSnapshot) => undefined as unknown,
+    /** Next answers of the payment status poll; the last one repeats. */
+    payment: [{ paid: false, status: 'pending' }] as ({ paid: boolean; status: string } | Error)[],
+    printError: null as Error | null,
+    composeError: null as Error | null,
+  };
   const backend: BackendPort = {
+    paymentStatus: async (orderId) => {
+      calls.push(['paymentStatus', orderId]);
+      const a = hooks.payment.length > 1 ? hooks.payment.shift()! : hooks.payment[0];
+      if (a instanceof Error) throw a;
+      return a;
+    },
+    compose: async (goId, t, s) => {
+      if (!goId) throw Object.assign(new Error('Sesi glambot tidak ditemukan'), { userMessage: 'Fotomu belum berhasil disimpan.' });
+      calls.push(['compose', goId, t.id]);
+      await hooks.onCompose(s);
+      if (hooks.composeError) throw hooks.composeError;
+      return { previewUrl: '/strip.gif' };
+    },
+    print: async (goId) => {
+      calls.push(['print', goId]);
+      if (hooks.printError) throw hooks.printError;
+    },
+    galleryLinks: async (goId, preview) => ({ url: `https://drive/${goId}`, preview }),
     expireSession: (goId) => void calls.push(['expire', goId]),
     startShooting: (goId) => void calls.push(['shooting', goId]),
     enableRobot: async (only) => {
@@ -19,20 +44,7 @@ function fakeGo() {
       return { name: body.name, email: body.email, whatsapp: body.whatsapp };
     },
   };
-  return { backend, calls, robotOff: () => void (robotReady = false) };
-}
-
-function fakeLocal() {
-  const hooks = { onRender: () => undefined as unknown };
-  const calls: unknown[][] = [];
-  const local: LocalPort = {
-    stopPayment: () => void calls.push(['stopPayment']),
-    render: (t) => {
-      hooks.onRender();
-      calls.push(['render', t.id]);
-    },
-  };
-  return Object.assign(hooks, { local, calls });
+  return Object.assign(hooks, { backend, calls, robotOff: () => void (robotReady = false), of: (kind: string) => calls.filter((c) => c[0] === kind) });
 }
 
 function memoryStorage() {
@@ -84,13 +96,25 @@ const photo = (angle: number) => ({
 
 function booth(status: SessionState, extra: Partial<SessionSnapshot> = {}, ids: { goId?: string | null } = {}) {
   const go = fakeGo();
-  const out = fakeLocal();
   const storage = memoryStorage();
-  const session = new BoothSession({ backend: go.backend, local: out.local, storage, templates: () => [template] });
+  const session = new BoothSession({ backend: go.backend, storage, templates: () => [template] });
   session.start(snapshot(status, extra));
   session.goId = ids.goId === undefined ? 'go-1' : ids.goId;
-  return { session, go, out, storage, step: () => session.snapshot?.status };
+  session.orderId = extra.payment?.id ?? null;
+  return { session, go, storage, step: () => session.snapshot?.status };
 }
+
+/** A QR waiting to be paid, as Go answered the payment request. */
+const pending = (orderId = 'o-1', expiresAt = '2026-12-11T10:15:00.000Z') => ({
+  id: orderId,
+  provider: 'midtrans',
+  status: 'PENDING' as const,
+  amount: 35000,
+  quantity: 1,
+  qrString: 'qris',
+  expiresAt,
+  paidAt: null,
+});
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -193,12 +217,12 @@ test('from Review the customer picks photos, edits them, previews and confirms, 
   expect(b.step()).toBe('FINAL_PREVIEW');
   expect(b.session.snapshot?.slots[1].edit.zoom).toBe(1.5);
 
-  await b.session.dispatch({ type: 'confirm' });
-  expect(b.step()).toBe('RENDERING');
-  expect(b.session.snapshot?.print).toMatchObject({ status: 'RENDERING', copies: 1 });
-  expect(b.out.calls).toEqual([['render', template.id]]);
+  const r = await b.session.dispatch({ type: 'confirm' });
+  expect(r.snapshot?.status).toBe('RENDERING');
+  expect(r.snapshot?.print).toMatchObject({ status: 'RENDERING', copies: 1 });
+  expect(b.go.of('compose')).toEqual([['compose', 'go-1', template.id]]);
   expect((await b.session.dispatch({ type: 'confirm' })).outcome).toBe('already');
-  expect(b.out.calls).toHaveLength(1);
+  expect(b.go.of('compose')).toHaveLength(1);
 });
 
 test('Kembali goes from Pratinjau to Edit, Edit to Pilih foto, Pilih foto to Review, keeping the edits', async () => {
@@ -226,12 +250,12 @@ test('back into Pilih foto then picking the same photo again keeps its edit', as
 test('the idle timeout fills the frame from the shot photos and renders', async () => {
   const b = booth('PHOTO_SELECTION', shot);
 
-  await b.session.dispatch({ type: 'auto_complete' });
+  const r = await b.session.dispatch({ type: 'auto_complete' });
 
-  expect(b.step()).toBe('RENDERING');
-  expect(b.session.snapshot?.templateId).toBe(template.id);
-  expect(b.session.snapshot?.slots).toHaveLength(template.photoCount);
-  expect(b.out.calls).toEqual([['render', template.id]]);
+  expect(r.snapshot?.status).toBe('RENDERING');
+  expect(r.snapshot?.templateId).toBe(template.id);
+  expect(r.snapshot?.slots).toHaveLength(template.photoCount);
+  expect(b.go.of('compose')).toEqual([['compose', 'go-1', template.id]]);
 });
 
 test('cancelling before payment stops the payment, expires the Go session and forgets the registration', async () => {
@@ -241,7 +265,6 @@ test('cancelling before payment stops the payment, expires the Go session and fo
   await b.session.dispatch({ type: 'cancel' });
 
   expect(b.step()).toBe('CANCELLED');
-  expect(b.out.calls).toEqual([['stopPayment']]);
   expect(b.go.calls).toEqual([['expire', 'go-1']]);
   expect(b.session.goId).toBeNull();
   expect(b.session.pendingRegistration).toBeNull();
@@ -290,7 +313,7 @@ test('the snapshot and Go ids survive a reload through pb.glambot', async () => 
   await b.session.dispatch({ type: 'register', name: 'Rina', email: 'rina@gmail.com' });
 
   const saved = readSaved(b.storage);
-  const reloaded = new BoothSession({ backend: fakeGo().backend, local: fakeLocal().local, storage: b.storage, templates: () => [template], initial: saved });
+  const reloaded = new BoothSession({ backend: fakeGo().backend, storage: b.storage, templates: () => [template], initial: saved });
 
   expect(reloaded.snapshot?.status).toBe('SELECT_PRINT');
   expect(reloaded.pendingRegistration).toEqual({ name: 'Rina', email: 'rina@gmail.com', whatsapp: '' });
@@ -299,7 +322,7 @@ test('the snapshot and Go ids survive a reload through pb.glambot', async () => 
 test('the render starts from the slots the Langkah moved with, not the ones before', async () => {
   const b = booth('PHOTO_SELECTION', shot);
   let seen: number | undefined;
-  b.out.onRender = () => (seen = b.session.snapshot?.slots.length);
+  b.go.onCompose = (s) => (seen = s.slots.length);
 
   await b.session.dispatch({ type: 'auto_complete' });
 
@@ -313,4 +336,299 @@ test('cancel forgets the Go session in the saved snapshot too', async () => {
 
   expect(readSaved(b.storage)?.goId).toBeNull();
   expect(b.go.calls).toEqual([['expire', 'go-1']]);
+});
+
+/* ---- hasil async: pembayaran */
+
+/** Go answered the payment request for this booth session. */
+function created(b: ReturnType<typeof booth>, attempt: number, over: { orderId?: string; paid?: boolean; expiresAt?: string } = {}) {
+  const orderId = over.orderId ?? 'o-2';
+  return b.session.dispatch({
+    type: 'payment_created',
+    sessionId: 'b-1',
+    attempt,
+    goId: 'go-2',
+    orderId,
+    paid: over.paid ?? false,
+    quantity: 1,
+    amount: 35000,
+    qrString: 'qris',
+    expiresAt: over.expiresAt ?? '2026-12-11T10:15:00.000Z',
+    at: new Date().toISOString(),
+  });
+}
+
+test('a QR is shown, then the poll sees it paid and the customer is Lunas', async () => {
+  const b = booth('SELECT_PRINT');
+  b.go.payment = [{ paid: false, status: 'pending' }, { paid: true, status: 'paid' }];
+
+  expect((await created(b, b.session.beginPaymentAttempt())).outcome).toBe('changed');
+  expect(b.step()).toBe('WAITING_PAYMENT');
+  expect([b.session.goId, b.session.orderId]).toEqual(['go-2', 'o-2']);
+  expect(b.session.snapshot?.payment).toMatchObject({ id: 'o-2', status: 'PENDING', qrString: 'qris' });
+  // The Go session of an earlier attempt is expired.
+  expect(b.go.of('expire')).toEqual([['expire', 'go-1']]);
+
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(b.step()).toBe('WAITING_PAYMENT');
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(b.step()).toBe('PAYMENT_SUCCESS');
+  expect(b.session.snapshot?.paidAt).toBe('2026-12-11T10:00:06.000Z');
+  expect(b.session.snapshot?.payment).toMatchObject({ status: 'PAID', paidAt: '2026-12-11T10:00:06.000Z' });
+
+  await vi.advanceTimersByTimeAsync(9000);
+  expect(b.go.of('paymentStatus')).toHaveLength(2);
+});
+
+test('a payment Go reports as failed ends on Bayar gagal', async () => {
+  const b = booth('WAITING_PAYMENT', { payment: pending() });
+  b.go.payment = [{ paid: false, status: 'deny' }];
+
+  b.session.pollPayment();
+  await vi.advanceTimersByTimeAsync(3000);
+
+  expect(b.step()).toBe('PAYMENT_FAILED');
+  expect(b.session.snapshot?.payment?.status).toBe('FAILED');
+});
+
+test('a QR past its expiry is checked one last time, then expires', async () => {
+  const b = booth('WAITING_PAYMENT', { payment: pending('o-1', '2026-12-11T10:00:02.000Z') });
+
+  b.session.pollPayment();
+  await vi.advanceTimersByTimeAsync(3000);
+
+  expect(b.step()).toBe('PAYMENT_FAILED');
+  expect(b.session.snapshot?.payment?.status).toBe('EXPIRED');
+  expect(b.go.of('paymentStatus')).toHaveLength(1);
+});
+
+test('paid in the last seconds before expiry still counts', async () => {
+  const b = booth('WAITING_PAYMENT', { payment: pending('o-1', '2026-12-11T10:00:02.000Z') });
+  b.go.payment = [{ paid: true, status: 'paid' }];
+
+  b.session.pollPayment();
+  await vi.advanceTimersByTimeAsync(3000);
+
+  expect(b.step()).toBe('PAYMENT_SUCCESS');
+});
+
+test('a transaction Go no longer knows expires the QR', async () => {
+  const b = booth('WAITING_PAYMENT', { payment: pending() });
+  b.go.payment = [Object.assign(new Error('not found'), { status: 404 })];
+
+  b.session.pollPayment();
+  await vi.advanceTimersByTimeAsync(3000);
+
+  expect(b.step()).toBe('PAYMENT_FAILED');
+  expect(b.session.snapshot?.payment?.status).toBe('EXPIRED');
+});
+
+test('a payment confirmed late, after Bayar gagal, is still honoured', async () => {
+  const b = booth('PAYMENT_FAILED', { payment: { ...pending(), status: 'FAILED' } });
+
+  const r = await b.session.dispatch({ type: 'payment_confirmed', sessionId: 'b-1', orderId: 'o-1', at: new Date().toISOString() });
+
+  expect(r.outcome).toBe('changed');
+  expect(b.step()).toBe('PAYMENT_SUCCESS');
+  expect(b.session.snapshot?.paidAt).not.toBeNull();
+});
+
+test('a confirmation for a QR the customer already replaced is rejected', async () => {
+  const b = booth('WAITING_PAYMENT', { payment: pending('o-2') });
+
+  const r = await b.session.dispatch({ type: 'payment_confirmed', sessionId: 'b-1', orderId: 'o-1', at: new Date().toISOString() });
+
+  expect(r.outcome).toBe('rejected');
+  expect(b.step()).toBe('WAITING_PAYMENT');
+});
+
+test('a free voucher pays at once: Lunas, and nothing is polled', async () => {
+  const b = booth('SELECT_PRINT', {}, { goId: null });
+
+  await created(b, b.session.beginPaymentAttempt(), { paid: true });
+  await vi.advanceTimersByTimeAsync(9000);
+
+  expect(b.step()).toBe('PAYMENT_SUCCESS');
+  expect(b.session.snapshot?.paidAt).toBe('2026-12-11T10:00:00.000Z');
+  expect(b.go.calls).toEqual([]);
+});
+
+test('only the newest payment request counts; an older one landing late is rejected', async () => {
+  const b = booth('WAITING_PAYMENT', { payment: pending() });
+  const older = b.session.beginPaymentAttempt();
+  const newer = b.session.beginPaymentAttempt();
+
+  expect((await created(b, newer, { orderId: 'o-3' })).outcome).toBe('changed');
+  expect((await created(b, older, { orderId: 'o-2' })).outcome).toBe('rejected');
+  expect(b.session.orderId).toBe('o-3');
+});
+
+test('leaving the QR drops it and any payment request still on its way', async () => {
+  const b = booth('WAITING_PAYMENT', { payment: pending() });
+  const attempt = b.session.beginPaymentAttempt();
+
+  await b.session.dispatch({ type: 'abandon_payment' });
+
+  expect(b.step()).toBe('SELECT_PRINT');
+  expect(b.session.snapshot?.payment).toBeNull();
+  expect(b.go.of('expire')).toEqual([['expire', 'go-1']]);
+  expect(b.session.goId).toBeNull();
+  expect((await created(b, attempt)).outcome).toBe('rejected');
+  expect(b.step()).toBe('SELECT_PRINT');
+});
+
+test('a payment request from before cancel is rejected', async () => {
+  const b = booth('SELECT_PRINT');
+  const attempt = b.session.beginPaymentAttempt();
+
+  await b.session.dispatch({ type: 'cancel' });
+
+  expect((await created(b, attempt)).outcome).toBe('rejected');
+  expect(b.session.goId).toBeNull();
+});
+
+test('cancel stops polling the QR', async () => {
+  const b = booth('WAITING_PAYMENT', { payment: pending() });
+  b.session.pollPayment();
+
+  await b.session.dispatch({ type: 'cancel' });
+  await vi.advanceTimersByTimeAsync(9000);
+
+  expect(b.go.of('paymentStatus')).toEqual([]);
+});
+
+test('a poll answer still on its way when the customer asks for a new QR does not count', async () => {
+  const b = booth('WAITING_PAYMENT', { payment: pending() });
+  let answer = (_: { paid: boolean; status: string }) => undefined as unknown;
+  b.go.backend.paymentStatus = () => new Promise((r) => (answer = r));
+  b.session.pollPayment();
+  await vi.advanceTimersByTimeAsync(3000);
+
+  // payment(): new attempt, old Go session expired and forgotten.
+  b.session.beginPaymentAttempt();
+  b.session.goId = null;
+  b.session.orderId = null;
+  answer({ paid: true, status: 'paid' });
+  await vi.advanceTimersByTimeAsync(9000);
+
+  expect(b.step()).toBe('WAITING_PAYMENT');
+});
+
+/* ---- hasil async: menyusun hasil */
+
+const toPrint = { ...shot, templateId: template.id, slots: [{ slotIndex: 0, photoId: 'p0', edit: zoomed }] };
+
+test('confirm composes, prints and opens the QR with the gallery link', async () => {
+  const b = booth('FINAL_PREVIEW', toPrint);
+
+  await b.session.dispatch({ type: 'confirm' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(b.step()).toBe('PRINT_SUCCESS');
+  expect(b.go.of('print')).toEqual([['print', 'go-1']]);
+
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(b.step()).toBe('QR_READY');
+  expect(b.session.snapshot?.gallery).toMatchObject({ url: 'https://drive/go-1', preview: '/strip.gif', expiresAt: '2026-12-12T10:00:02.500Z' });
+});
+
+test('a failed print still goes on to the QR, with words the customer understands', async () => {
+  const b = booth('FINAL_PREVIEW', toPrint);
+  b.go.printError = Object.assign(new Error('printer out of paper'), { userMessage: 'Printer sedang bermasalah.' });
+  const seen: (string | undefined)[] = [];
+  b.session.subscribe((s) => seen.push(s.status));
+  vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+  await b.session.dispatch({ type: 'confirm' });
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect(seen).toEqual(['RENDERING', 'PRINTING', 'PRINT_FAILED', 'QR_READY']);
+  expect(b.session.snapshot?.print).toMatchObject({ status: 'FAILED', error: 'printer out of paper' });
+  expect(b.session.snapshot?.print?.userMessage).toBe('Printer sedang bermasalah.');
+});
+
+test('a digital-only package never calls the printer and goes straight to the QR', async () => {
+  const b = booth('FINAL_PREVIEW', { ...toPrint, quantity: 0 });
+  const seen: (string | undefined)[] = [];
+  b.session.subscribe((s) => seen.push(s.status));
+
+  await b.session.dispatch({ type: 'confirm' });
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect(seen).toEqual(['RENDERING', 'QR_READY']);
+  expect(b.go.of('print')).toEqual([]);
+});
+
+test('without a Go session the strip cannot be saved, and the customer is told so', async () => {
+  const b = booth('FINAL_PREVIEW', toPrint, { goId: null });
+
+  await b.session.dispatch({ type: 'confirm' });
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect(b.step()).toBe('ERROR');
+  expect(b.session.snapshot?.print?.userMessage).toBe('Fotomu belum berhasil disimpan.');
+});
+
+test('a strip that cannot be saved ends on Error, without printing', async () => {
+  const b = booth('FINAL_PREVIEW', toPrint);
+  b.go.composeError = Object.assign(new Error('upload failed'), { userMessage: 'Fotomu belum berhasil disimpan.' });
+
+  await b.session.dispatch({ type: 'confirm' });
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect(b.step()).toBe('ERROR');
+  expect(b.session.snapshot?.print).toMatchObject({ status: 'FAILED', error: 'upload failed', userMessage: 'Fotomu belum berhasil disimpan.' });
+  expect(b.go.of('print')).toEqual([]);
+});
+
+/* ---- hasil dari sesi lama */
+
+test('a render of the previous session landing after a reset does not touch the new one', async () => {
+  const b = booth('FINAL_PREVIEW', toPrint);
+  let finishCompose = () => undefined as unknown;
+  b.go.onCompose = () => new Promise((r) => (finishCompose = () => r(undefined)));
+  await b.session.dispatch({ type: 'confirm' });
+
+  b.session.clear();
+  b.session.start(snapshot('SELECT_PRINT', { id: 'b-2' }));
+  finishCompose();
+  await vi.advanceTimersByTimeAsync(5000);
+
+  expect(b.session.snapshot).toMatchObject({ id: 'b-2', status: 'SELECT_PRINT', print: null, gallery: null });
+  expect(b.go.of('print')).toEqual([]);
+});
+
+test('a payment result of the previous session is rejected by the new one', async () => {
+  const b = booth('WAITING_PAYMENT', { payment: pending() });
+  b.session.clear();
+  b.session.start(snapshot('WAITING_PAYMENT', { id: 'b-2', payment: pending() }));
+
+  const r = await b.session.dispatch({ type: 'payment_confirmed', sessionId: 'b-1', orderId: 'o-1', at: new Date().toISOString() });
+
+  expect(r.outcome).toBe('rejected');
+  expect(b.step()).toBe('WAITING_PAYMENT');
+});
+
+test('a reset stops the payment poll of the previous session', async () => {
+  const b = booth('WAITING_PAYMENT', { payment: pending() });
+  b.session.pollPayment();
+
+  b.session.clear();
+  await vi.advanceTimersByTimeAsync(9000);
+
+  expect(b.go.of('paymentStatus')).toEqual([]);
+});
+
+/* ---- memotret */
+
+test('the robot starting moves Siap to Memotret, and skipping the rest of the poses opens Review', async () => {
+  const b = booth('READY', shot);
+
+  await b.session.dispatch({ type: 'move', angle: 0 });
+  expect(b.step()).toBe('ROBOT_MOVING');
+  expect(b.session.snapshot?.capture).toMatchObject({ angle: 0, shot: 0 });
+  expect((await b.session.dispatch({ type: 'move', angle: 0 })).outcome).toBe('already');
+
+  await b.session.dispatch({ type: 'angles_skipped', sessionId: 'b-1' });
+  expect(b.step()).toBe('REVIEW');
+  expect(b.session.snapshot?.capture.retakeAngle).toBeNull();
 });

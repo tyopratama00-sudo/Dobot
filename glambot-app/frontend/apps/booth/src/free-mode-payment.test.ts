@@ -37,7 +37,7 @@ beforeEach(() => {
 
 test('free page asked to pay drops the QR, shows an error and picks up the new config', async () => {
   api.payment.mockResolvedValue(snap('WAITING_PAYMENT', 2));
-  api.abandonPayment.mockReturnValue(snap('SELECT_PRINT', 3));
+  api.abandonPayment.mockResolvedValue(snap('SELECT_PRINT', 3));
 
   selectQrPayment();
   await settle();

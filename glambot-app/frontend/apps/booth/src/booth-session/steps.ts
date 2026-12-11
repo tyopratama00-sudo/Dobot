@@ -7,11 +7,47 @@ import { activePhotos, autoPick, canRetake, defaultEdit, type PhotoTemplate, typ
 export type BoothStep = SessionState;
 
 /** Customer commands that move the Langkah. */
-export type CustomerEvent = Extract<
-  SessionCommand,
-  { type: 'begin' | 'register' | 'frame' | 'retake' | 'choose_frame' | 'photos' | 'edit_done' | 'back' | 'confirm' | 'auto_complete' | 'finish' | 'cancel' | 'retry_payment' }
->;
-export type CustomerEventType = CustomerEvent['type'];
+export type CustomerEvent =
+  | Extract<
+      SessionCommand,
+      { type: 'begin' | 'register' | 'frame' | 'move' | 'retake' | 'choose_frame' | 'photos' | 'edit_done' | 'back' | 'confirm' | 'auto_complete' | 'finish' | 'cancel' | 'retry_payment' }
+    >
+  /** Drop the QR on screen but stay in the visit (the price changed under it). */
+  | { type: 'abandon_payment' };
+
+/**
+ * Results of async work (payment, render, print, robot). Each carries the id of the booth
+ * session that started the work, so a result of an earlier session is rejected.
+ */
+export type ResultEvent = { sessionId: string } & (
+  | {
+      type: 'payment_created';
+      /** From `BoothSession.beginPaymentAttempt`: only the newest request counts. */
+      attempt: number;
+      goId: string;
+      orderId: string;
+      /** Paid at once (free voucher, free mode). */
+      paid: boolean;
+      quantity: number;
+      amount: number;
+      qrString: string;
+      expiresAt: string;
+      at: string;
+    }
+  | { type: 'payment_confirmed'; orderId: string; at: string }
+  | { type: 'payment_failed'; orderId: string; status: 'EXPIRED' | 'FAILED' }
+  /** The strip is composed and saved on the Go session. */
+  | { type: 'composed' }
+  | { type: 'render_failed'; error: string; userMessage: string | null }
+  | { type: 'printed' }
+  | { type: 'print_failed'; error: string; userMessage: string | null }
+  | { type: 'gallery_ready'; url: string; preview?: string; expiresAt: string }
+  /** Robot off and the photos shot so far collected. */
+  | { type: 'angles_skipped' }
+);
+
+export type BoothEvent = CustomerEvent | ResultEvent;
+export type BoothEventType = BoothEvent['type'];
 
 export type PendingRegistration = { name: string; email: string; whatsapp: string };
 
@@ -22,7 +58,9 @@ export type Effect =
   | { type: 'enableRobot'; only: number[] }
   /** Go session → shooting, then robot on. */
   | { type: 'startShooting' }
+  /** Stop polling and drop any payment request still on its way. */
   | { type: 'stopPayment' }
+  | { type: 'pollPayment' }
   /** Expire the Go session the visit had before this transition. */
   | { type: 'expireSession' }
   | { type: 'render'; template: PhotoTemplate };
@@ -34,6 +72,8 @@ export interface Transition {
   registration?: PendingRegistration | null;
   /** Forget the Go session ids; an `expireSession` effect still gets the old one. */
   forgetGo?: true;
+  /** The Go session and order this Langkah now belongs to. */
+  go?: { goId: string; orderId: string };
   /**
    * Awaited before the Langkah moves; a throw leaves the Langkah where it is. This is the
    * old behaviour, kept until these effects run after the move (ADR 0005, Konsekuensi).
@@ -52,12 +92,13 @@ export interface StepContext {
   templates: PhotoTemplate[];
 }
 
-type Handler<T extends CustomerEventType> = (s: SessionSnapshot, e: Extract<CustomerEvent, { type: T }>, ctx: StepContext) => Transition | null;
+type Handler<T extends BoothEventType> = (s: SessionSnapshot, e: Extract<BoothEvent, { type: T }>, ctx: StepContext) => Transition | null;
+type Handlers = { [T in BoothEventType]?: Handler<T> };
 
 interface Row {
-  on?: { [T in CustomerEventType]?: Handler<T> };
-  /** Events that already led here: a double tap or a stale button. */
-  already?: CustomerEventType[];
+  on?: Handlers;
+  /** Events that already led here: a double tap, a stale button or a repeated result. */
+  already?: BoothEventType[];
   /** Tujuan tombol Kembali. */
   back?: BoothStep;
 }
@@ -68,7 +109,7 @@ function templateFor(s: SessionSnapshot, templates: PhotoTemplate[]): PhotoTempl
 }
 
 /** Confirm, or the idle timeout: fill any empty slot from the shot photos, then render. */
-function toRendering(s: SessionSnapshot, _e: CustomerEvent, ctx: StepContext): Transition {
+function toRendering(s: SessionSnapshot, _e: BoothEvent, ctx: StepContext): Transition {
   const t = templateFor(s, ctx.templates);
   let slots = s.slots;
   if (slots.length < t.photoCount) {
@@ -85,6 +126,35 @@ function toRendering(s: SessionSnapshot, _e: CustomerEvent, ctx: StepContext): T
 /** Leaving before payment: nothing was paid, so the Go session and the Registrasi go. */
 const cancel = (): Transition => ({ to: 'CANCELLED', registration: null, forgetGo: true, after: [{ type: 'stopPayment' }, { type: 'expireSession' }] });
 
+/** Go made a QR (or, for a free voucher, a paid order) for this visit. */
+const paymentCreated: Handler<'payment_created'> = (_s, e) => ({
+  to: e.paid ? 'PAYMENT_SUCCESS' : 'WAITING_PAYMENT',
+  go: { goId: e.goId, orderId: e.orderId },
+  patch: {
+    code: e.goId.slice(0, 8).toUpperCase(),
+    quantity: e.quantity,
+    amount: e.amount,
+    expiresAt: e.expiresAt,
+    paidAt: e.paid ? e.at : null,
+    payment: { id: e.orderId, provider: 'midtrans', status: e.paid ? 'PAID' : 'PENDING', amount: e.amount, quantity: e.quantity, qrString: e.qrString, expiresAt: e.expiresAt, paidAt: e.paid ? e.at : null },
+  },
+  // The Go session of the attempt this one replaces can no longer be paid.
+  after: e.paid ? [{ type: 'expireSession' }] : [{ type: 'expireSession' }, { type: 'pollPayment' }],
+});
+
+/** Only the QR on screen can be paid; a confirmation for a replaced one is stale. */
+const paymentConfirmed: Handler<'payment_confirmed'> = (s, e) =>
+  s.payment?.id === e.orderId ? { to: 'PAYMENT_SUCCESS', patch: { paidAt: e.at, payment: { ...s.payment, status: 'PAID', paidAt: e.at } } } : null;
+
+const printing = (s: SessionSnapshot, p: Partial<NonNullable<SessionSnapshot['print']>>) => ({ ...s.print!, ...p });
+
+const galleryReady: Handler<'gallery_ready'> = (_s, e) => ({ to: 'QR_READY', patch: { gallery: { url: e.url, preview: e.preview, expiresAt: e.expiresAt } } });
+
+const anglesSkipped: Handler<'angles_skipped'> = (s) => ({ to: 'REVIEW', patch: { capture: { ...s.capture, retakeAngle: null } } });
+
+/** Every capture Langkah: skipping the rest of the poses opens Review. */
+const capture = (row: Row = {}): Row => ({ ...row, on: { ...row.on, angles_skipped: anglesSkipped } });
+
 const TABLE: Partial<Record<BoothStep, Row>> = {
   REGISTRATION: {
     on: {
@@ -92,23 +162,48 @@ const TABLE: Partial<Record<BoothStep, Row>> = {
       cancel,
     },
   },
-  SELECT_PRINT: { on: { cancel }, already: ['register'] },
-  WAITING_PAYMENT: { on: { cancel } },
-  PAYMENT_FAILED: { on: { cancel, retry_payment: () => ({ to: 'SELECT_PRINT', patch: { payment: null } }) } },
+  SELECT_PRINT: { on: { cancel, payment_created: paymentCreated }, already: ['register'] },
+  WAITING_PAYMENT: {
+    on: {
+      cancel,
+      payment_created: paymentCreated,
+      payment_confirmed: paymentConfirmed,
+      payment_failed: (s, e) => (s.payment?.id === e.orderId ? { to: 'PAYMENT_FAILED', patch: { payment: { ...s.payment, status: e.status } } } : null),
+      abandon_payment: () => ({ to: 'SELECT_PRINT', patch: { payment: null }, forgetGo: true, after: [{ type: 'stopPayment' }, { type: 'expireSession' }] }),
+    },
+  },
+  PAYMENT_FAILED: {
+    on: {
+      cancel,
+      retry_payment: () => ({ to: 'SELECT_PRINT', patch: { payment: null } }),
+      payment_created: paymentCreated,
+      // Paid after all (a poll answer that was still on its way): the customer paid, so honour it.
+      payment_confirmed: paymentConfirmed,
+    },
+    already: ['payment_failed'],
+  },
   CANCELLED: { already: ['cancel'] },
   QR_READY: { on: { finish: () => ({ to: 'FINISHED' }) } },
   FINISHED: { already: ['finish'] },
   PAYMENT_SUCCESS: {
     // Paid: pick the frame first; its slot ratio drives the capture preview.
     on: { begin: () => ({ to: 'FRAME_SELECTION', before: [{ type: 'flushRegistration' }] }) },
+    already: ['payment_created', 'payment_confirmed'],
   },
   FRAME_SELECTION: {
     // Same order as the glambot kiosk: session → shooting, then robot on.
     on: { frame: (_s, e) => ({ to: 'READY', patch: { templateId: e.templateId, slots: [] }, after: [{ type: 'startShooting' }] }) },
     already: ['begin'],
   },
-  READY: { already: ['begin', 'frame'] },
+  READY: capture({ on: { move: (s, e) => ({ to: 'ROBOT_MOVING', patch: { capture: { ...s.capture, angle: e.angle, shot: 0 } } }) }, already: ['begin', 'frame'] }),
+  ROBOT_MOVING: capture({ already: ['move'] }),
+  POSE_GUIDANCE: capture(),
+  COUNTDOWN: capture(),
+  CAPTURING: capture(),
+  CAPTURE_SUCCESS: capture(),
+  ANGLE_COMPLETE: capture(),
   REVIEW: {
+    already: ['angles_skipped'],
     on: {
       retake: (s, e) =>
         canRetake(s.retakenAngles, e.angle, s.plan.retakeLimit, s.plan.angles)
@@ -123,7 +218,7 @@ const TABLE: Partial<Record<BoothStep, Row>> = {
       auto_complete: toRendering,
     },
   },
-  RETAKE: { already: ['retake'] },
+  RETAKE: capture({ already: ['retake'] }),
   PHOTO_SELECTION: {
     on: {
       // A photo picked again keeps the edit it had.
@@ -149,19 +244,34 @@ const TABLE: Partial<Record<BoothStep, Row>> = {
     already: ['edit_done'],
     back: 'EDITING',
   },
-  RENDERING: { already: ['confirm', 'auto_complete'] },
-  PRINTING: { already: ['confirm', 'auto_complete'] },
-  PRINT_SUCCESS: { already: ['confirm', 'auto_complete'] },
-  PRINT_FAILED: { already: ['confirm', 'auto_complete'] },
+  RENDERING: {
+    on: {
+      // Digital only: nothing to print, the Langkah waits for the gallery link.
+      composed: (s) => (s.quantity > 0 ? { to: 'PRINTING', patch: { print: printing(s, { status: 'PRINTING', progress: 30 }) } } : null),
+      render_failed: (s, e) => ({ to: 'ERROR', patch: { print: printing(s, { status: 'FAILED', error: e.error, userMessage: e.userMessage }) } }),
+      gallery_ready: (s, e, ctx) => (s.quantity > 0 ? null : galleryReady(s, e, ctx)),
+    },
+    already: ['confirm', 'auto_complete', 'composed'],
+  },
+  PRINTING: {
+    on: {
+      printed: (s) => ({ to: 'PRINT_SUCCESS', patch: { print: printing(s, { status: 'COMPLETED', progress: 100 }) } }),
+      // Raw printer error stays in print.error for staff; the customer gets plain words.
+      print_failed: (s, e) => ({ to: 'PRINT_FAILED', patch: { print: printing(s, { status: 'FAILED', error: e.error, userMessage: e.userMessage }) } }),
+    },
+    already: ['confirm', 'auto_complete', 'composed'],
+  },
+  PRINT_SUCCESS: { on: { gallery_ready: galleryReady }, already: ['confirm', 'auto_complete', 'printed'] },
+  PRINT_FAILED: { on: { gallery_ready: galleryReady }, already: ['confirm', 'auto_complete', 'print_failed'] },
 };
 
 export type Decision = { kind: 'changed'; transition: Transition } | { kind: 'already' } | { kind: 'rejected' };
 
 /** (Langkah, event) → Langkah berikutnya + efek. Pure. */
-export function decide(s: SessionSnapshot, e: CustomerEvent, ctx: StepContext): Decision {
+export function decide(s: SessionSnapshot, e: BoothEvent, ctx: StepContext): Decision {
   const row = TABLE[s.status] ?? {};
   if (e.type === 'back' && row.back) return { kind: 'changed', transition: { to: row.back } };
-  const handler = row.on?.[e.type] as Handler<CustomerEventType> | undefined;
+  const handler = row.on?.[e.type] as Handler<BoothEventType> | undefined;
   const t = handler?.(s, e, ctx);
   if (t) return { kind: 'changed', transition: t };
   if (row.already?.includes(e.type)) return { kind: 'already' };
