@@ -16,6 +16,10 @@ _Avoid_: Akun, pendaftaran akun, sign up, data member
 Tahap yang sedang dijalani satu sesi: **Menunggu bayar** (sesi dibuat, belum lunas), **Lunas** (sudah dibayar atau gratis lewat voucher, belum memotret), **Memotret** (foto pertama sudah diambil), **Selesai** (strip final sudah disusun), dan **Kedaluwarsa** (sesi ditinggalkan sebelum memotret, atau masa simpannya habis dan fotonya dihapus). Sesi yang sudah punya foto hanya bisa Kedaluwarsa karena masa simpannya habis.
 _Avoid_: State booth, layar, status transaksi
 
+**Langkah**:
+Posisi pelanggan di alur booth dalam satu kunjungan, misalnya Pilih paket, Pilih frame, Memotret, Review, atau Edit. Hanya dikenal booth; satu Status sesi bisa mencakup banyak Langkah (Lunas mencakup Pilih frame dan Siap). Langkah hanya berganti karena keputusan alur: pelanggan menekan sesuatu, pembayaran terkonfirmasi, robot selesai, atau waktu habis. Tahap kecil di dalamnya (robot bergerak, hitung mundur) bukan Langkah. Layar adalah tampilan sebuah Langkah, bukan Langkah itu sendiri.
+_Avoid_: State booth, state, layar, Status sesi
+
 **Saran Email**:
 Alamat pengganti yang ditawarkan booth saat domain email di registrasi kemungkinan salah ketik dari domain umum (misalnya `gmial.com` → `gmail.com`). Hanya tawaran: pelanggan boleh memakainya, memperbaiki sendiri, atau tetap memakai alamat yang diketik.
 _Avoid_: Koreksi otomatis, validasi email
