@@ -2,11 +2,13 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"photobooth/config"
 	"photobooth/database"
 	"photobooth/models"
+	"photobooth/sessionstatus"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -180,30 +182,37 @@ func UpdateSessionStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validasi transisi status — cegah lompat ke 'shooting' tanpa lewat 'paid'
-	// (mis. user akses /photo-session langsung tanpa bayar). Hanya transisi yang
-	// masuk akal yang diizinkan; status target di luar enum ditolak.
-	session, err := GetSessionByID(sessionID)
-	if err != nil {
-		respondError(w, http.StatusNotFound, "Session tidak ditemukan")
-		return
-	}
-	if !isAllowedStatusTransition(session.Status, body.Status) {
+	// Endpoint ini publik, jadi hanya dua perpindahan yang diterima: foto pertama
+	// (Lunas → Memotret) dan booth meninggalkan sesi sebelum memotret. Lunas dan
+	// Selesai hanya diset alur pembayaran dan compose (ADR 0004).
+	var cause sessionstatus.Cause
+	switch body.Status {
+	case models.StatusShooting:
+		cause = sessionstatus.Capture
+	case models.StatusExpired:
+		cause = sessionstatus.Abandon
+	default:
 		respondError(w, http.StatusConflict, "Transisi status sesi tidak diizinkan")
 		return
 	}
 
-	_, err = database.DB.Exec(
-		`UPDATE sessions SET status = ? WHERE id = ?`,
-		string(body.Status), sessionID,
-	)
-	if err != nil {
+	res, err := sessionstatus.Transition(database.DB, sessionID, body.Status, cause)
+	switch {
+	case errors.Is(err, sessionstatus.ErrNotFound):
+		respondError(w, http.StatusNotFound, "Session tidak ditemukan")
+		return
+	case err != nil:
 		respondError(w, http.StatusInternalServerError, "Failed to update session")
+		return
+	case res == sessionstatus.Rejected:
+		respondError(w, http.StatusConflict, "Transisi status sesi tidak diizinkan")
 		return
 	}
 
-	// Pelanggan meninggalkan layar bayar: tutup QR-nya di Midtrans juga.
-	if body.Status == models.StatusExpired && session.Status == models.StatusPendingPayment {
+	// Pelanggan meninggalkan layar bayar: tutup QR-nya di penyedia juga. Sesi
+	// yang ditinggalkan dari Lunas tidak punya QR pending, jadi ini tidak
+	// berbuat apa-apa untuknya.
+	if body.Status == models.StatusExpired && res == sessionstatus.Changed {
 		go expirePendingPayments(sessionID)
 	}
 
@@ -211,27 +220,6 @@ func UpdateSessionStatus(w http.ResponseWriter, r *http.Request) {
 		"session_id": sessionID,
 		"status":     string(body.Status),
 	}))
-}
-
-// isAllowedStatusTransition membatasi perpindahan status sesi agar pembayaran
-// tidak bisa dilewati. Kunci: 'shooting' hanya boleh dari 'paid'/'shooting'.
-// 'paid' sengaja tidak ada di sini: endpoint ini publik, jadi lunas hanya boleh
-// diset alur pembayaran (markTransactionPaid dkk. yang menulis langsung ke DB).
-// 'expired' selalu boleh (timeout/cleanup). Status target tak dikenal → ditolak.
-func isAllowedStatusTransition(cur, next models.SessionStatus) bool {
-	if cur == next {
-		return true
-	}
-	switch next {
-	case models.StatusShooting:
-		return cur == models.StatusPaid
-	case models.StatusCompleted:
-		return cur == models.StatusShooting || cur == models.StatusPaid
-	case models.StatusExpired:
-		return true
-	default:
-		return false
-	}
 }
 
 // ─── Shared helper, dipakai handler lain ─────────────────────────────────────

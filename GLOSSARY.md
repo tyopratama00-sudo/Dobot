@@ -12,6 +12,10 @@ _Avoid_: Member, user, akun
 Nama dan email yang wajib diisi pelanggan untuk satu sesi, ditambah nomor WhatsApp yang boleh dikosongkan, sebagai jalur cadangan pengiriman foto dan catatan kunjungan. Bukan pembuatan akun, dan registrasi dari sesi berbeda tidak digabung walau emailnya sama.
 _Avoid_: Akun, pendaftaran akun, sign up, data member
 
+**Status sesi**:
+Tahap yang sedang dijalani satu sesi: **Menunggu bayar** (sesi dibuat, belum lunas), **Lunas** (sudah dibayar atau gratis lewat voucher, belum memotret), **Memotret** (foto pertama sudah diambil), **Selesai** (strip final sudah disusun), dan **Kedaluwarsa** (sesi ditinggalkan sebelum memotret, atau masa simpannya habis dan fotonya dihapus). Sesi yang sudah punya foto hanya bisa Kedaluwarsa karena masa simpannya habis.
+_Avoid_: State booth, layar, status transaksi
+
 **Saran Email**:
 Alamat pengganti yang ditawarkan booth saat domain email di registrasi kemungkinan salah ketik dari domain umum (misalnya `gmial.com` → `gmail.com`). Hanya tawaran: pelanggan boleh memakainya, memperbaiki sendiri, atau tetap memakai alamat yang diketik.
 _Avoid_: Koreksi otomatis, validasi email

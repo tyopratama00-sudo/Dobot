@@ -11,6 +11,7 @@ import (
 	"photobooth/database"
 	"photobooth/models"
 	"photobooth/services"
+	"photobooth/sessionstatus"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -71,8 +72,13 @@ func TestPayment(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "Gagal memperbarui transaksi")
 		return
 	}
-	if _, err = tx.Exec(`UPDATE sessions SET status = 'paid', expires_at = ? WHERE id = ? AND status = 'pending_payment'`, now.Add(time.Duration(config.App.SessionExpiryHours)*time.Hour), session.ID); err != nil {
+	res, err := markSessionPaid(tx, session.ID, sessionstatus.FreePayment, now)
+	if err != nil {
 		respondError(w, http.StatusInternalServerError, "Gagal memperbarui sesi")
+		return
+	}
+	if res == sessionstatus.Rejected {
+		respondError(w, http.StatusConflict, "Session tidak menunggu pembayaran")
 		return
 	}
 	if err = tx.Commit(); err != nil {
@@ -104,6 +110,10 @@ func CreatePayment(w http.ResponseWriter, r *http.Request) {
 	// Voucher 100%: tidak perlu buat QR Midtrans, langsung tandai lunas.
 	if session.FinalPrice <= 0 {
 		freeTx, err := createOrGetFreePaidTransaction(session)
+		if errors.Is(err, errSessionNotWaiting) {
+			respondError(w, http.StatusConflict, "Session tidak dalam status menunggu pembayaran")
+			return
+		}
 		if err != nil {
 			respondError(w, http.StatusInternalServerError, "Gagal memproses pembayaran gratis")
 			return
@@ -395,6 +405,22 @@ func getTransactionByID(id string) (*models.Transaction, error) {
 	return &tx, nil
 }
 
+// markSessionPaid memindahkan sesi ke Lunas dan, kalau berpindah, memperpanjang
+// masa berlakunya dari payment window (beberapa menit) ke retensi penuh
+// (SESSION_EXPIRY_HOURS) supaya foto & link download tidak ikut ke-cleanup tak
+// lama setelah bayar.
+func markSessionPaid(tx *database.TxWrapper, sessionID string, cause sessionstatus.Cause, now time.Time) (sessionstatus.Result, error) {
+	res, err := sessionstatus.Transition(tx, sessionID, models.StatusPaid, cause)
+	if err != nil || res != sessionstatus.Changed {
+		return res, err
+	}
+	expiresAt := now.Add(time.Duration(config.App.SessionExpiryHours) * time.Hour)
+	if _, err := tx.Exec(`UPDATE sessions SET expires_at = ? WHERE id = ?`, expiresAt, sessionID); err != nil {
+		return res, err
+	}
+	return res, nil
+}
+
 // markTransactionPaid update status transaksi dan sesi ke paid,
 // lalu aktifkan robot via goroutine (non-blocking).
 func markTransactionPaid(orderID string) (string, error) {
@@ -431,17 +457,10 @@ func markTransactionPaid(orderID string) (string, error) {
 		return "", err
 	}
 
-	// Perpanjang masa berlaku sesi saat lunas: dari payment window (beberapa
-	// menit) menjadi retensi penuh (SESSION_EXPIRY_HOURS) supaya foto & link
-	// download tidak ikut ke-cleanup tak lama setelah bayar.
-	sessionExpiresAt := now.Add(time.Duration(config.App.SessionExpiryHours) * time.Hour)
-	// Hanya naik ke 'paid' dari state pra-shooting — webhook Midtrans bisa
-	// dobel/telat dan jangan sampai mereset sesi 'shooting'/'completed'.
-	// 'expired' tetap ikut supaya bayar yang lolos telat masih memulihkan sesi.
-	if _, err := tx.Exec(`
-		UPDATE sessions SET status = 'paid', expires_at = ?
-		WHERE id = ? AND status IN ('pending_payment', 'expired')`, sessionExpiresAt, sessionID,
-	); err != nil {
+	// Webhook bisa dobel/telat: sesi yang sudah Memotret/Selesai ditolak dan
+	// dibiarkan, tapi transaksinya tetap lunas. Sesi Kedaluwarsa dipulihkan
+	// karena uangnya sudah masuk (ADR 0004).
+	if _, err := markSessionPaid(tx, sessionID, sessionstatus.ProviderPayment, now); err != nil {
 		return "", err
 	}
 
@@ -467,6 +486,10 @@ func markTransactionPaid(orderID string) (string, error) {
 	return sessionID, nil
 }
 
+// errSessionNotWaiting: sesi sudah tidak Menunggu bayar saat jalur gratis
+// hendak menandainya Lunas (mis. Kedaluwarsa tepat sebelumnya).
+var errSessionNotWaiting = errors.New("sesi tidak menunggu pembayaran")
+
 func createOrGetFreePaidTransaction(session *models.Session) (*models.Transaction, error) {
 	tx, err := database.DB.Begin()
 	if err != nil {
@@ -479,6 +502,23 @@ func createOrGetFreePaidTransaction(session *models.Session) (*models.Transactio
 			tx.Rollback()
 		}
 	}()
+
+	// Transisi dulu: UPDATE-nya mengunci baris sesi, jadi permintaan gratis yang
+	// datang bersamaan antre di sini dan yang kedua mendapat AlreadyThere lalu
+	// memakai transaksi FREE milik yang pertama. Sesi yang sudah Kedaluwarsa
+	// ditolak; jalur gratis tidak bisa menghidupkannya (ADR 0004).
+	res, err := markSessionPaid(tx, session.ID, sessionstatus.FreePayment, time.Now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	if res == sessionstatus.Rejected {
+		return nil, errSessionNotWaiting
+	}
+	if res == sessionstatus.Changed {
+		if _, err := tx.Exec(`UPDATE sessions SET final_price = 0 WHERE id = ?`, session.ID); err != nil {
+			return nil, err
+		}
+	}
 
 	var existing models.Transaction
 	err = tx.QueryRow(`
@@ -534,13 +574,6 @@ func createOrGetFreePaidTransaction(session *models.Session) (*models.Transactio
 			PaidAt:          &now,
 			CreatedAt:       now,
 		}
-	}
-
-	// Perpanjang masa berlaku sesi ke retensi penuh saat lunas (lihat catatan
-	// di markPaid) supaya hasil sesi tidak ke-cleanup tak lama setelah bayar.
-	sessionExpiresAt := time.Now().UTC().Add(time.Duration(config.App.SessionExpiryHours) * time.Hour)
-	if _, err := tx.Exec(`UPDATE sessions SET status = 'paid', final_price = 0, expires_at = ? WHERE id = ?`, sessionExpiresAt, session.ID); err != nil {
-		return nil, err
 	}
 
 	if err := tx.Commit(); err != nil {
