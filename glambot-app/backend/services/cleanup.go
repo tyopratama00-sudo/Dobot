@@ -9,6 +9,7 @@ import (
 	"photobooth/config"
 	"photobooth/database"
 	"photobooth/models"
+	"photobooth/sessionstatus"
 	"time"
 )
 
@@ -136,7 +137,8 @@ func cleanupSession(sessionID string) error {
 		tx.Rollback()
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE sessions SET status = 'expired' WHERE id = ?`, sessionID); err != nil {
+	// Masa simpan habis: boleh dari status apa pun (ADR 0004).
+	if _, err := sessionstatus.Transition(tx, sessionID, sessionstatus.RetentionEnded); err != nil {
 		tx.Rollback()
 		return err
 	}

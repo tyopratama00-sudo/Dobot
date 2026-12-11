@@ -3,6 +3,7 @@ package handlers
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -14,6 +15,7 @@ import (
 	"photobooth/database"
 	"photobooth/models"
 	"photobooth/services"
+	"photobooth/sessionstatus"
 	"strings"
 	"sync"
 	"time"
@@ -42,23 +44,17 @@ func UploadPhoto(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	session, err := GetSessionByID(sessionID)
-	if err != nil {
+	// Foto pertama memindahkan Lunas → Memotret; sesi yang sudah Memotret lolos.
+	switch res, err := sessionstatus.Transition(database.DB, sessionID, sessionstatus.Capture); {
+	case errors.Is(err, sessionstatus.ErrNotFound):
 		respondError(w, http.StatusNotFound, "Session tidak ditemukan")
 		return
-	}
-
-	if session.Status != models.StatusPaid && session.Status != models.StatusShooting {
+	case err != nil:
+		respondError(w, http.StatusInternalServerError, "Gagal memperbarui status sesi")
+		return
+	case res == sessionstatus.Rejected:
 		respondError(w, http.StatusForbidden, "Sesi belum dibayar atau tidak dalam status foto")
 		return
-	}
-
-	// Update status ke shooting kalau masih paid
-	if session.Status == models.StatusPaid {
-		if _, err := database.DB.Exec(`UPDATE sessions SET status = 'shooting' WHERE id = ?`, sessionID); err != nil {
-			respondError(w, http.StatusInternalServerError, "Gagal memperbarui status sesi")
-			return
-		}
 	}
 
 	// Ambil file dari form
@@ -284,10 +280,9 @@ func ComposeFrame(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	allowedStatus := session.Status == models.StatusShooting ||
-		session.Status == models.StatusPaid ||
-		session.Status == models.StatusCompleted
-	if !allowedStatus {
+	// Cek awal supaya file tidak ditulis untuk sesi yang pasti ditolak; penjaga
+	// yang sebenarnya adalah Transition di dalam transaksi di bawah.
+	if !sessionstatus.Allows(session.Status, sessionstatus.Compose) {
 		respondError(w, http.StatusBadRequest, "Status sesi tidak valid untuk compose")
 		return
 	}
@@ -375,13 +370,32 @@ func ComposeFrame(w http.ResponseWriter, r *http.Request) {
 	// completed_at diisi di sini (sebelumnya kolomnya tidak pernah ditulis), dan
 	// nilainya dibawa ke finalisasi R2 sebagai penanda "compose yang ini".
 	var composedAt sql.NullTime
-	if err := database.DB.QueryRow(
+	composeTx, err := database.DB.Begin()
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "Gagal memperbarui sesi")
+		return
+	}
+	defer composeTx.Rollback()
+	switch res, err := sessionstatus.Transition(composeTx, sessionID, sessionstatus.Compose); {
+	case err != nil:
+		respondError(w, http.StatusInternalServerError, "Gagal memperbarui sesi")
+		return
+	case res == sessionstatus.Rejected:
+		// Sesi Kedaluwarsa di antara cek awal dan sini.
+		respondError(w, http.StatusBadRequest, "Status sesi tidak valid untuk compose")
+		return
+	}
+	if err := composeTx.QueryRow(
 		// drive_synced & r2_synced di-reset: strip & GIF versi baru belum tentu
 		// sudah naik ke Drive/R2, jadi sesi ini harus kembali masuk radar retry
 		// job sampai lengkap.
-		`UPDATE sessions SET frame_id = ?, strip_filter = ?, slot_photo_ids = ?, slot_transforms = ?, status = 'completed', completed_at = NOW(), drive_synced = FALSE, r2_synced = FALSE WHERE id = ? RETURNING completed_at`,
+		`UPDATE sessions SET frame_id = ?, strip_filter = ?, slot_photo_ids = ?, slot_transforms = ?, completed_at = NOW(), drive_synced = FALSE, r2_synced = FALSE WHERE id = ? RETURNING completed_at`,
 		frameID, stripFilter, string(slotPhotoIDsJSON), slotTransformsJSON, sessionID,
 	).Scan(&composedAt); err != nil {
+		respondError(w, http.StatusInternalServerError, "Gagal memperbarui sesi")
+		return
+	}
+	if err := composeTx.Commit(); err != nil {
 		respondError(w, http.StatusInternalServerError, "Gagal memperbarui sesi")
 		return
 	}

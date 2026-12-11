@@ -3,6 +3,7 @@ package handlers
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"photobooth/database"
 	"photobooth/models"
 	"photobooth/services"
+	"photobooth/sessionstatus"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -70,19 +72,14 @@ func RobotCapture(w http.ResponseWriter, r *http.Request) {
 // promote ke 'shooting' kalau masih 'paid'. Dipakai oleh kedua jalur capture
 // (handler manual + auto capture via robot webhook).
 func ensureShootingSession(sessionID string) error {
-	session, err := GetSessionByID(sessionID)
-	if err != nil {
+	res, err := sessionstatus.Transition(database.DB, sessionID, sessionstatus.Capture)
+	switch {
+	case errors.Is(err, sessionstatus.ErrNotFound):
 		return fmt.Errorf("Session tidak ditemukan")
-	}
-	if session.Status != models.StatusPaid && session.Status != models.StatusShooting {
+	case err != nil:
+		return fmt.Errorf("Gagal memperbarui status sesi")
+	case res == sessionstatus.Rejected:
 		return fmt.Errorf("Sesi tidak dalam status foto")
-	}
-	if session.Status == models.StatusPaid {
-		if _, err := database.DB.Exec(
-			`UPDATE sessions SET status = 'shooting' WHERE id = ?`, sessionID,
-		); err != nil {
-			return fmt.Errorf("Gagal memperbarui status sesi")
-		}
 	}
 	return nil
 }
