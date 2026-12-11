@@ -43,8 +43,7 @@ no_real_db_tests() {
 
 go_build() { (cd "$app/backend" && go build ./... && go vet ./...); }
 go_test() { "$app/backend/scripts/test.sh"; }
-# Prisma client di-generate dulu: worktree baru atau npm ci --ignore-scripts belum punya.
-ts_check() { (cd "$app/frontend" && npm run -s db:generate >/dev/null && npx tsc -p tsconfig.json --noEmit); }
+ts_check() { (cd "$app/frontend" && npx tsc -p tsconfig.json --noEmit); }
 ts_unit() { (cd "$app/frontend" && npx vitest run --project unit); }
 
 run "gofmt" gofmt_clean

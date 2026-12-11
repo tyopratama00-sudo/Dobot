@@ -7,18 +7,9 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./browser": "./src/browser/index.ts",
-    "./node": "./src/node/index.ts"
+    "./browser": "./src/browser/index.ts"
   },
   "dependencies": {
     "@photobooth/ui": "*"
-  },
-  "peerDependencies": {
-    "sharp": ">=0.33"
-  },
-  "peerDependenciesMeta": {
-    "sharp": {
-      "optional": true
-    }
   }
 }

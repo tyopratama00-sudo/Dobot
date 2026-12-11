@@ -3,16 +3,12 @@ dist/
 dist-electron/
 .env
 .env.local
-storage/*
-!storage/.gitkeep
-storage-e2e/
+# Sisa runtime server Node lama (sudah dihapus); jangan sampai ter-commit.
+storage/
+logs/
 apps/booth/.env
 apps/booth/.env.*
 !apps/booth/.env.example
-logs/
 *.log
 coverage/
-playwright-report/
-test-results/
-apps/kiosk/out/
 .DS_Store
