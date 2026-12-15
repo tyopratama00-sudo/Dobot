@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { type BoothScreen } from '@photobooth/shared';
-import { isUnpaid } from './booth-session/steps';
+import { isUnpaid, type BoothScreen } from './booth-session/steps';
 import { currentScreen, get, set, useBooth, type BoothState } from './store';
 import { boot, onIdleTimeout } from './flow';
 import { robot } from './robot/floating';

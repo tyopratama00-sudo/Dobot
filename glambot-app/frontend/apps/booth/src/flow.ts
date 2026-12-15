@@ -14,11 +14,10 @@ import {
   type EditOp,
   type EditParams,
   type SessionCommand,
-  type SessionSnapshot,
-  type SessionState,
 } from '@photobooth/shared';
 import { ModeSync } from './booth-session/mode-sync';
-import { robotOn, type CustomerEvent } from './booth-session/steps';
+import type { SessionSnapshot } from './booth-session/snapshot';
+import { robotOn, type BoothStep, type CustomerEvent } from './booth-session/steps';
 import { api, ApiError, NetworkError, newRequestId, onConfigOutdated, onConnectivity, type TimeoutCommand } from './api/client';
 import { CALL_STAFF, customerMessage, NO_PHOTOS_PROBLEM } from './customer-error';
 import { getCamera, cameraInstance } from './camera/service';
@@ -170,7 +169,7 @@ export function applySnapshot(next: SessionSnapshot, recovering = false) {
   if (next.notice && next.notice !== prev?.notice && !recovering) tellCustomer(next.notice);
 }
 
-function onEnterState(prevStatus: SessionState | null, next: SessionSnapshot, patch: Partial<BoothState>, recovering: boolean) {
+function onEnterState(prevStatus: BoothStep | null, next: SessionSnapshot, patch: Partial<BoothState>, recovering: boolean) {
   // Out of the Langkah where the robot runs (e.g. it never came on for a retake): stop watching it,
   // so the next retake can start.
   if (prevStatus && robotOn(prevStatus) && !robotOn(next.status)) {
@@ -228,7 +227,6 @@ function onEnterState(prevStatus: SessionState | null, next: SessionSnapshot, pa
         patch.edits = Object.fromEntries(next.slots.map((x) => [x.slotIndex, x.edit]));
       break;
     case 'CANCELLED':
-    case 'EXPIRED':
     // Welcome: Selesai or Error left alone (their timeout in the Langkah table).
     case 'IDLE':
       setTimeout(resetToWelcome, 0);
@@ -452,7 +450,7 @@ export function backFromPay() {
     } catch {
       /* the server reaper expires it anyway */
     }
-    if (get().session && ['CANCELLED', 'EXPIRED'].includes(get().session!.status)) resetToWelcome();
+    if (get().session && get().session!.status === 'CANCELLED') resetToWelcome();
     else if (!get().session || get().session!.status !== 'PAYMENT_SUCCESS') resetToWelcome();
   });
 }
@@ -615,8 +613,8 @@ async function runCapture(t: number, retakeAngle: number | null) {
       if (t !== tok) throw new Aborted();
       if (snap) applySnapshot(snap);
       const n = get().session?.photos.length ?? 0;
-      const fsm = det?.fsm_state;
-      if (fsm === 'MOVING' || fsm === 'TRACKING' || fsm === 'CAPTURING' || rc?.auto_capture_active) seenActive = true;
+      const robotState = det?.fsm_state;
+      if (robotState === 'MOVING' || robotState === 'TRACKING' || robotState === 'CAPTURING' || rc?.auto_capture_active) seenActive = true;
       angle = retakeAngle ?? robotAngle ?? Math.min(total - 1, n);
 
       if (n > count) {
@@ -648,7 +646,7 @@ async function runCapture(t: number, retakeAngle: number | null) {
 
       const done =
         det?.session_stopped ||
-        (seenActive && (seq?.complete || fsm === 'DONE')) ||
+        (seenActive && (seq?.complete || robotState === 'DONE')) ||
         (!det && (retakeAngle === null ? n >= total : n > count0)) ||
         Date.now() - started > limitMs;
       if (done) {
@@ -667,8 +665,8 @@ async function runCapture(t: number, retakeAngle: number | null) {
         lastCd = null;
       }
       if (shutterAt === null && snapAt === null) {
-        const prepEnd = fsm === 'TRACKING' && seq ? Date.now() + seq.seconds_left * 1000 : 0;
-        setCapture({ angle, phase: fsm === 'TRACKING' || fsm === 'CAPTURING' || rc?.auto_capture_active ? 'prep' : 'move', cd: null, prepEnd });
+        const prepEnd = robotState === 'TRACKING' && seq ? Date.now() + seq.seconds_left * 1000 : 0;
+        setCapture({ angle, phase: robotState === 'TRACKING' || robotState === 'CAPTURING' || rc?.auto_capture_active ? 'prep' : 'move', cd: null, prepEnd });
       }
     }
   } finally {

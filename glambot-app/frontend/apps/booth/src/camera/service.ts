@@ -1,7 +1,8 @@
 import { WebcamCameraProvider } from '@photobooth/camera/browser';
 import { CameraError, type CameraStatus } from '@photobooth/camera';
-import type { BoothConfig, SessionSnapshot } from '@photobooth/shared';
+import type { BoothConfig } from '@photobooth/shared';
 import { api } from '../api/client';
+import type { SessionSnapshot } from '../booth-session/snapshot';
 
 /**
  * Booth-side camera facade. The capture flow never knows which camera is used:

@@ -2,23 +2,20 @@ import {
   DEFAULT_ANGLES,
   DEFAULT_SETTINGS,
   DEFAULT_TEMPLATES,
-  isTerminal,
   type BoothConfig,
   type HealthReport,
   type PhotoDTO,
   type PhotoTemplate,
   type RegistrationDTO,
   type SessionCommand,
-  type SessionCreated,
-  type SessionSnapshot,
-  type SessionState,
 } from '@photobooth/shared';
 import { composeFrame } from '../compose';
 import { customerFacingStatus, printProblem, SAVE_PROBLEM } from '../customer-error';
 // ponytail: stickers live only in the booth store (not the session snapshot), so a booth reload drops them; add to SlotDTO/session if needed.
 import { get } from '../store';
 import { BoothSession, readSaved, type BackendPort, type KeyValueStorage } from '../booth-session/session';
-import { withEdits } from '../booth-session/steps';
+import type { SessionCreated, SessionSnapshot } from '../booth-session/snapshot';
+import { isEnded, isUnpaid, withEdits, type BoothStep } from '../booth-session/steps';
 
 /**
  * Booth ↔ glambot adapter. The booth UI keeps talking in SessionSnapshots and
@@ -203,8 +200,6 @@ function frameToTemplate(f: GoFrame): PhotoTemplate {
 
 /* ------------------------------------------------------------------ local session */
 
-const UNPAID: SessionState[] = ['SELECT_PRINT', 'WAITING_PAYMENT', 'PAYMENT_FAILED'];
-
 /** Read lazily: tests stub localStorage after this module loads. */
 const browserStorage: KeyValueStorage = {
   getItem: (k) => localStorage.getItem(k),
@@ -328,7 +323,7 @@ class Api {
   private emit(patch: Partial<SessionSnapshot>) {
     return this.session.patch(patch);
   }
-  private get st(): SessionState {
+  private get st(): BoothStep {
     return this.snap?.status ?? 'IDLE';
   }
 
@@ -405,7 +400,7 @@ class Api {
    * session the booth still shows, instead of treating it as stopped mid-way.
    */
   async heartbeat(_body: unknown): Promise<{ ok: boolean; cameraFault: 'capture' | 'disconnect' | null }> {
-    if (this.goId && this.snap && !isTerminal(this.snap.status)) await go('POST', `/api/session/${this.goId}/heartbeat`, undefined, undefined, 5000).catch(() => undefined);
+    if (this.goId && this.snap && !isEnded(this.snap.status)) await go('POST', `/api/session/${this.goId}/heartbeat`, undefined, undefined, 5000).catch(() => undefined);
     // A Registrasi that could not be saved right after payment (backend unreachable) is retried here.
     await this.session.flushRegistration();
     return { ok: true, cameraFault: null };
@@ -457,7 +452,7 @@ class Api {
 
   private async qrPayment(quantity: number, freeMode: boolean): Promise<SessionSnapshot> {
     if (!this.snap || !this.pkg) throw new ApiError(404, 'NOT_FOUND', 'Session not found');
-    if (!UNPAID.includes(this.st)) throw new ApiError(409, 'INVALID_TRANSITION', `payment not allowed in ${this.st}`);
+    if (!isUnpaid(this.st)) throw new ApiError(409, 'INVALID_TRANSITION', `payment not allowed in ${this.st}`);
     const sessionId = this.snap.id;
     const attempt = this.session.beginPaymentAttempt();
     this.expireGo();
@@ -510,7 +505,7 @@ class Api {
   }
 
   private async voucher(code: string, quantity: number): Promise<SessionSnapshot> {
-    if (!this.snap || !this.pkg || !UNPAID.includes(this.st)) throw new ApiError(409, 'INVALID_TRANSITION', 'Voucher hanya bisa dipakai sebelum pembayaran');
+    if (!this.snap || !this.pkg || !isUnpaid(this.st)) throw new ApiError(409, 'INVALID_TRANSITION', 'Voucher hanya bisa dipakai sebelum pembayaran');
     const sessionId = this.snap.id;
     const goId = await go<GoSession>('POST', '/api/session/create', { packageId: this.pkg.id, printCount: quantity }).then((s) => s.id);
     if (!goId) throw new ApiError(409, 'INVALID_TRANSITION', 'Sesi pembayaran belum siap');
@@ -629,7 +624,7 @@ class Api {
   }
 
   clear() {
-    if (this.snap && UNPAID.includes(this.snap.status)) this.expireGo();
+    if (this.snap && isUnpaid(this.snap.status)) this.expireGo();
     this.token = null;
     this.sessionId = null;
     this.session.clear();

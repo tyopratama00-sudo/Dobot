@@ -1,10 +1,34 @@
-import { activePhotos, autoPick, canRetake, randomPick, DEFAULT_TEMPLATE_ID, defaultEdit, type BoothScreen, type PhotoTemplate, type SessionCommand, type SessionSnapshot, type SessionState } from '@photobooth/shared';
+import { activePhotos, autoPick, canRetake, randomPick, DEFAULT_TEMPLATE_ID, defaultEdit, type PhotoTemplate, type SessionCommand } from '@photobooth/shared';
+
+import type { SessionSnapshot } from './snapshot';
 
 /**
- * Langkah booth (GLOSSARY: Langkah, ADR 0005). Names are still the old status codes,
- * not yet the 18 Langkah of ADR 0005.
+ * Langkah booth (GLOSSARY: Langkah, ADR 0005): one row each in the table below. Names are
+ * still the old status codes, not yet the 18 Langkah of ADR 0005.
  */
-export type BoothStep = SessionState;
+export type BoothStep =
+  | 'IDLE'
+  | 'REGISTRATION'
+  | 'SELECT_PRINT'
+  | 'WAITING_PAYMENT'
+  | 'PAYMENT_FAILED'
+  | 'PAYMENT_SUCCESS'
+  | 'FRAME_SELECTION'
+  | 'READY'
+  | 'ROBOT_MOVING'
+  | 'RETAKE'
+  | 'REVIEW'
+  | 'PHOTO_SELECTION'
+  | 'EDITING'
+  | 'FINAL_PREVIEW'
+  | 'COMPOSING'
+  | 'QR_READY'
+  | 'FINISHED'
+  | 'ERROR'
+  | 'CANCELLED';
+
+/** Layar: the screen a Langkah is shown on. */
+export type BoothScreen = 'welcome' | 'pay' | 'register' | 'ready' | 'session' | 'review' | 'tpl' | 'pick' | 'edit' | 'final' | 'print' | 'qr' | 'thanks' | 'error';
 
 /** Customer commands that move the Langkah. */
 export type CustomerEvent =
@@ -124,6 +148,8 @@ interface Row {
   unpaid?: true;
   /** The robot may be moving: a visit left here turns it off, and the booth watches it. */
   robot?: true;
+  /** The visit is over (Welcome, Batal, Selesai): no heartbeat, no Registrasi sent. */
+  ended?: true;
   /** Saat timeout: the button the quiet customer is taken to press, or a Transition when there is none; none ignores it. */
   timeout?: (s: SessionSnapshot, ctx: StepContext) => CustomerEvent | Transition;
 }
@@ -204,7 +230,7 @@ const toReady = (): Transition => ({ to: 'READY' });
  */
 const welcome = (): Transition => ({ to: 'IDLE' });
 
-const TABLE: Partial<Record<BoothStep, Row>> = {
+const TABLE: Record<BoothStep, Row> = {
   REGISTRATION: {
     screen: 'register',
     timeout: () => ({ type: 'cancel' }),
@@ -251,7 +277,7 @@ const TABLE: Partial<Record<BoothStep, Row>> = {
     switchMode: true,
     unpaid: true,
   },
-  CANCELLED: { screen: 'welcome', timeout: welcome, already: ['cancel'], restart: welcome },
+  CANCELLED: { screen: 'welcome', timeout: welcome, already: ['cancel'], restart: welcome, ended: true },
   QR_READY: {
     screen: 'qr',
     timeout: () => ({ type: 'finish' }),
@@ -259,10 +285,10 @@ const TABLE: Partial<Record<BoothStep, Row>> = {
     on: { finish: () => ({ to: 'FINISHED' }), gallery_ready: (s, e, ctx) => (s.gallery ? null : galleryReady(s, e, ctx)) },
     already: ['gallery_ready'],
   },
-  FINISHED: { screen: 'thanks', timeout: welcome, already: ['finish'], restart: welcome },
+  FINISHED: { screen: 'thanks', timeout: welcome, already: ['finish'], restart: welcome, ended: true },
   ERROR: { screen: 'error', timeout: welcome, restart: welcome },
   /** Welcome: the visit ended (`welcome`); flow clears it at once. */
-  IDLE: { screen: 'welcome' },
+  IDLE: { screen: 'welcome', ended: true },
   PAYMENT_SUCCESS: {
     screen: 'pay',
     // Paid: pick the frame first; its slot ratio drives the capture preview.
@@ -280,12 +306,6 @@ const TABLE: Partial<Record<BoothStep, Row>> = {
   READY: capture({ screen: 'ready', on: { move: (s, e) => ({ to: 'ROBOT_MOVING', patch: { capture: { ...s.capture, angle: e.angle, shot: 0 } } }) }, already: ['begin', 'frame'] }),
   // Restart mid-shoot: Siap re-observes the robot.
   ROBOT_MOVING: capture({ already: ['move'], restart: toReady }),
-  POSE_GUIDANCE: capture({ restart: toReady }),
-  COUNTDOWN: capture({ restart: toReady }),
-  CAPTURING: capture({ restart: toReady }),
-  CAPTURE_SUCCESS: capture({ restart: toReady }),
-  ANGLE_COMPLETE: capture({ restart: toReady }),
-  SESSION_COMPLETE: { screen: 'review', restart: () => ({ to: 'REVIEW' }) },
   REVIEW: {
     screen: 'review',
     timeout: () => ({ type: 'choose_frame' }),
@@ -376,30 +396,40 @@ const TABLE: Partial<Record<BoothStep, Row>> = {
   },
 };
 
+/** The row of a Langkah; none for a name this booth does not know (a saved snapshot). */
+function rowOf(step: string): Row | undefined {
+  return (TABLE as Partial<Record<string, Row>>)[step];
+}
+
 /** The screen of a Langkah. A digital-only package has nothing to print: it shows the QR while composing. */
 export function screenOf(s: SessionSnapshot): BoothScreen {
   if (s.status === 'COMPOSING' && s.quantity === 0) return 'qr';
-  return TABLE[s.status]?.screen ?? 'welcome';
+  return rowOf(s.status)?.screen ?? 'welcome';
 }
 
 /** Admin may switch the payment mode in this Langkah (none: the booth is idle). */
 export function switchModeAllowed(step: BoothStep | undefined): boolean {
-  return step === undefined || TABLE[step]?.switchMode === true;
+  return step === undefined || rowOf(step)?.switchMode === true;
 }
 
 /** The robot may be moving in this Langkah (Memotret, Retake). */
 export function robotOn(step: BoothStep): boolean {
-  return TABLE[step]?.robot === true;
+  return rowOf(step)?.robot === true;
+}
+
+/** The visit is over: nothing more is sent for it. */
+export function isEnded(step: BoothStep): boolean {
+  return rowOf(step)?.ended === true;
 }
 
 /** The visit has not been paid for yet. */
 export function isUnpaid(step: BoothStep): boolean {
-  return TABLE[step]?.unpaid === true;
+  return rowOf(step)?.unpaid === true;
 }
 
 /** Saat timeout of this Langkah: the button pressed for the quiet customer, a Transition, or null (ignored). */
 export function timeoutOf(s: SessionSnapshot, ctx: StepContext): CustomerEvent | Transition | null {
-  return TABLE[s.status]?.timeout?.(s, ctx) ?? null;
+  return rowOf(s.status)?.timeout?.(s, ctx) ?? null;
 }
 
 /**
@@ -407,15 +437,31 @@ export function timeoutOf(s: SessionSnapshot, ctx: StepContext): CustomerEvent |
  * booth does not know resumes on Pilih frame once paid; unpaid, the visit and its Go session end.
  */
 export function restartOf(s: SessionSnapshot): Transition | null {
-  const row = TABLE[s.status];
+  const row = rowOf(s.status);
   if (!row) return s.paidAt ? { to: 'FRAME_SELECTION' } : { ...welcome(), after: [{ type: 'expireSession' }] };
   return row.restart?.(s) ?? null;
 }
 
-/** Langkah names of an older booth, as saved in `pb.glambot`. Before Menyusun hasil was one Langkah: from PRINTING on, Go already had the strip. */
+/**
+ * Langkah names of an older booth, as saved in `pb.glambot`. Before Memotret was one Langkah its
+ * phases had names of their own; before Menyusun hasil was one Langkah, from PRINTING on Go already had the strip.
+ */
 const composing = (stripSent: boolean) => (s: SessionSnapshot): SessionSnapshot => ({ ...s, status: 'COMPOSING', print: s.print && { ...s.print, stripSent } });
 const strip = composing(true);
-const OLD_NAMES: Record<string, (s: SessionSnapshot) => SessionSnapshot> = { RENDERING: composing(false), PRINTING: strip, PRINT_SUCCESS: strip, PRINT_FAILED: strip };
+const renamedTo = (status: BoothStep) => (s: SessionSnapshot): SessionSnapshot => ({ ...s, status });
+const shooting = renamedTo('ROBOT_MOVING');
+const OLD_NAMES: Record<string, (s: SessionSnapshot) => SessionSnapshot> = {
+  POSE_GUIDANCE: shooting,
+  COUNTDOWN: shooting,
+  CAPTURING: shooting,
+  CAPTURE_SUCCESS: shooting,
+  ANGLE_COMPLETE: shooting,
+  SESSION_COMPLETE: renamedTo('REVIEW'),
+  RENDERING: composing(false),
+  PRINTING: strip,
+  PRINT_SUCCESS: strip,
+  PRINT_FAILED: strip,
+};
 
 /** A saved snapshot under the names of this booth (loader, once). */
 export function fromOldNames(s: SessionSnapshot): SessionSnapshot {
@@ -426,7 +472,7 @@ export type Decision = { kind: 'changed'; transition: Transition } | { kind: 'al
 
 /** (Langkah, event) → Langkah berikutnya + efek. Pure, except the random pick of a quiet customer on Pilih foto. */
 export function decide(s: SessionSnapshot, e: BoothEvent, ctx: StepContext): Decision {
-  const row: Partial<Row> = TABLE[s.status] ?? {};
+  const row: Partial<Row> = rowOf(s.status) ?? {};
   if (e.type === 'back' && row.back) return { kind: 'changed', transition: { to: row.back } };
   // The mode is booth config, not session data: the Langkah stays and the switch is let through.
   if (e.type === 'switch_mode') return row.switchMode ? { kind: 'changed', transition: { to: s.status } } : { kind: 'rejected' };

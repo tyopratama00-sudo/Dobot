@@ -1,9 +1,10 @@
-import { DEFAULT_TEMPLATES, type BoothConfig, type SessionSnapshot, type SessionState } from '@photobooth/shared';
+import { DEFAULT_TEMPLATES, type BoothConfig } from '@photobooth/shared';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 import { ModeSync } from './mode-sync';
 import { BoothSession, readSaved, type BackendPort } from './session';
-import { screenOf } from './steps';
+import type { SessionSnapshot } from './snapshot';
+import { screenOf, type BoothStep } from './steps';
 
 /** Go backend as the booth sees it: records every call, answers at once unless told otherwise. */
 function fakeGo() {
@@ -66,7 +67,7 @@ function memoryStorage() {
 
 const template = DEFAULT_TEMPLATES[0];
 
-function snapshot(status: SessionState, extra: Partial<SessionSnapshot> = {}): SessionSnapshot {
+function snapshot(status: BoothStep, extra: Partial<SessionSnapshot> = {}): SessionSnapshot {
   const now = new Date().toISOString();
   return {
     id: 'b-1',
@@ -106,7 +107,7 @@ const photo = (angle: number) => ({
   createdAt: new Date().toISOString(),
 });
 
-function booth(status: SessionState, extra: Partial<SessionSnapshot> = {}, ids: { goId?: string | null } = {}) {
+function booth(status: BoothStep, extra: Partial<SessionSnapshot> = {}, ids: { goId?: string | null } = {}) {
   const go = fakeGo();
   const storage = memoryStorage();
   const session = new BoothSession({ backend: go.backend, storage, templates: () => [template] });
@@ -179,6 +180,15 @@ test('begin opens frame selection even when the registration cannot be saved; th
   expect(b.go.of('registration')).toHaveLength(2);
   expect(b.session.snapshot?.registration).toEqual({ name: 'Rina', email: 'rina@gmail.com', whatsapp: '' });
   expect(b.session.pendingRegistration).toBeNull();
+});
+
+test.each(['FINISHED', 'CANCELLED', 'IDLE'] as const)('the heartbeat sends no registration once the visit ended (%s)', async (step) => {
+  const b = booth(step, { paidAt: new Date().toISOString() });
+  b.session.pendingRegistration = { name: 'Rina', email: 'rina@gmail.com', whatsapp: '' };
+
+  await b.session.flushRegistration();
+
+  expect(b.go.of('registration')).toEqual([]);
 });
 
 test('a double tap on begin is already there, and does not save twice', async () => {
@@ -733,12 +743,12 @@ test('skipping the rest of the poses stays in Memotret until the robot is off an
 });
 
 test('a visit left while the robot may be moving turns the robot off; one left elsewhere does not', () => {
-  for (const step of ['READY', 'ROBOT_MOVING', 'COUNTDOWN', 'ANGLE_COMPLETE', 'RETAKE'] as const) {
+  for (const step of ['READY', 'ROBOT_MOVING', 'RETAKE'] as const) {
     const b = booth(step, { ...shot, paidAt: '2026-12-11T10:00:00Z' });
     b.session.clear();
     expect(b.go.of('robotOff')).toHaveLength(1);
   }
-  for (const step of ['FRAME_SELECTION', 'REVIEW', 'SESSION_COMPLETE', 'QR_READY'] as const) {
+  for (const step of ['FRAME_SELECTION', 'REVIEW', 'QR_READY'] as const) {
     const b = booth(step, { ...shot, paidAt: '2026-12-11T10:00:00Z' });
     b.session.clear();
     expect(b.go.of('robotOff')).toEqual([]);
@@ -1086,7 +1096,7 @@ test('the QR left alone finishes, and Selesai, Error and Batal left alone go bac
 });
 
 test('a quiet customer is taken to press the button of the Langkah, so the booth can give that button its voice and robot', () => {
-  const quiet: [SessionState, string | null][] = [
+  const quiet: [BoothStep, string | null][] = [
     ['SELECT_PRINT', 'cancel'],
     ['FRAME_SELECTION', 'frame'],
     ['REVIEW', 'choose_frame'],
@@ -1118,7 +1128,7 @@ test('Langkah without a timeout ignore it', async () => {
 });
 
 test('each Langkah shows its screen', () => {
-  const screens: [SessionState, string][] = [
+  const screens: [BoothStep, string][] = [
     ['REGISTRATION', 'register'],
     ['SELECT_PRINT', 'pay'],
     ['WAITING_PAYMENT', 'pay'],
@@ -1153,7 +1163,7 @@ function restart(b: { storage: ReturnType<typeof memoryStorage>; session?: Booth
 
 const paidAt = '2026-12-11T09:55:00.000Z';
 
-test.each<[SessionState, Partial<SessionSnapshot>]>([
+test.each<[BoothStep, Partial<SessionSnapshot>]>([
   ['REGISTRATION', {}],
   ['SELECT_PRINT', {}],
   ['PAYMENT_FAILED', {}],
@@ -1191,12 +1201,9 @@ test('a restart while the QR waits to be paid keeps it and goes on polling', asy
   expect(r.step()).toBe('PAYMENT_SUCCESS');
 });
 
-test.each<SessionState>(['ROBOT_MOVING', 'POSE_GUIDANCE', 'COUNTDOWN', 'CAPTURING', 'CAPTURE_SUCCESS', 'ANGLE_COMPLETE'])(
-  'a restart in Memotret (%s) goes back to Siap',
-  (status) => {
-    expect(restart(booth(status, { paidAt })).step()).toBe('READY');
-  },
-);
+test('a restart in Memotret goes back to Siap', () => {
+  expect(restart(booth('ROBOT_MOVING', { paidAt })).step()).toBe('READY');
+});
 
 test('a restart in Retake goes back to Review and turns the robot off', () => {
   const r = restart(booth('RETAKE', { paidAt, ...shot, retakenAngles: [1] }));
@@ -1206,7 +1213,7 @@ test('a restart in Retake goes back to Review and turns the robot off', () => {
   expect(r.go.of('robotOff')).toHaveLength(1);
 });
 
-test.each<SessionState>(['FINISHED', 'ERROR', 'CANCELLED'])('a restart in %s opens Welcome, where the visit ends like one left alone', async (status) => {
+test.each<BoothStep>(['FINISHED', 'ERROR', 'CANCELLED'])('a restart in %s opens Welcome, where the visit ends like one left alone', async (status) => {
   const r = restart(booth(status, { paidAt }));
   const ended = booth(status, { paidAt });
   await ended.session.dispatch({ type: 'timeout' });
@@ -1244,6 +1251,10 @@ test.each(['PRINTING', 'PRINT_SUCCESS', 'PRINT_FAILED'])('an old %s snapshot alr
   expect(r.step()).toBe('QR_READY');
   expect(r.session.snapshot?.gallery).toMatchObject({ url: 'https://drive/go-1' });
   expect(r.go.of('print')).toEqual([]);
+});
+
+test.each(['POSE_GUIDANCE', 'COUNTDOWN', 'CAPTURING', 'CAPTURE_SUCCESS', 'ANGLE_COMPLETE'])('an old %s snapshot was Memotret: back to Siap', (old) => {
+  expect(restart(savedAs(old, { paidAt })).step()).toBe('READY');
 });
 
 test('an old SESSION_COMPLETE snapshot opens Review', () => {

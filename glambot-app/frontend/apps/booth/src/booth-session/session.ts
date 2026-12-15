@@ -1,6 +1,7 @@
-import { isTerminal, type PhotoTemplate, type RegistrationDTO, type SessionSnapshot } from '@photobooth/shared';
+import type { PhotoTemplate, RegistrationDTO } from '@photobooth/shared';
 
-import { decide, fromOldNames, restartOf, robotOn, switchModeAllowed, timeoutOf, type BoothEvent, type CustomerEvent, type Decision, type Effect, type PendingRegistration } from './steps';
+import type { SessionSnapshot } from './snapshot';
+import { decide, fromOldNames, isEnded, restartOf, robotOn, switchModeAllowed, timeoutOf, type BoothEvent, type CustomerEvent, type Decision, type Effect, type PendingRegistration } from './steps';
 
 /** Go backend, as far as the Langkah table needs it. */
 export interface BackendPort {
@@ -392,7 +393,7 @@ export class BoothSession {
   async flushRegistration(): Promise<void> {
     const reg = this.pendingRegistration;
     // One save at a time: the begin after payment and a heartbeat can both get here.
-    if (!reg || this.flushing || !this.goId || !this.snapshot || !this.snapshot.paidAt || isTerminal(this.snapshot.status)) return;
+    if (!reg || this.flushing || !this.goId || !this.snapshot || !this.snapshot.paidAt || isEnded(this.snapshot.status)) return;
     this.flushing = true;
     try {
       // Short timeout: the paid customer waits on this before frame selection; the heartbeat retries.

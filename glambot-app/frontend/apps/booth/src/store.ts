@@ -6,14 +6,13 @@ import {
   DEFAULT_TEMPLATE_ID,
   findTemplate,
   type BoothConfig,
-  type BoothScreen,
   type EditParams,
   type PhotoDTO,
   type PhotoTemplate,
-  type SessionSnapshot,
 } from '@photobooth/shared';
 import type { Sticker } from './stickers';
-import { screenOf } from './booth-session/steps';
+import type { SessionSnapshot } from './booth-session/snapshot';
+import { screenOf, type BoothScreen } from './booth-session/steps';
 
 export type CapturePhase = 'move' | 'prep' | 'cd' | 'nice' | '';
 

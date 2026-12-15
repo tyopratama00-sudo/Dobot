@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import type { SessionState } from './fsm';
 import type { EditParams } from './edit';
 import { editParamsSchema } from './edit';
 import type { PhotoTemplate } from './templates';
@@ -72,45 +71,6 @@ export interface RegistrationDTO {
   email: string;
   /** Optional WhatsApp number as the backend stores it (e.g. 6281234567890); '' = none. */
   whatsapp?: string;
-}
-
-export interface SessionSnapshot {
-  id: string;
-  code: string;
-  status: SessionState;
-  quantity: number;
-  amount: number;
-  templateId: string | null;
-  createdAt: string;
-  paidAt: string | null;
-  expiresAt: string | null;
-  plan: SessionPlan;
-  payment: PaymentDTO | null;
-  photos: PhotoDTO[];
-  slots: SlotDTO[];
-  retakenAngles: number[];
-  /** Capture cursor (0-based angle / shot) while in the capture phase. */
-  capture: { angle: number | null; shot: number | null; retakeAngle: number | null };
-  print: PrintDTO | null;
-  gallery: GalleryDTO | null;
-  /**
-   * Registrasi typed before the package. Kept on the booth until the session is paid, then saved
-   * on the paid backend session; absent/null = none (switch off).
-   */
-  registration?: RegistrationDTO | null;
-  /**
-   * Customer message of an effect that failed after the Langkah moved (e.g. the robot stayed
-   * unavailable on a retake). Dropped by the next Langkah change; absent/null = none.
-   */
-  notice?: string | null;
-  version: number;
-  updatedAt: string;
-}
-
-/** Response of session creation: includes the per-session secret used for subsequent calls. */
-export interface SessionCreated {
-  session: SessionSnapshot;
-  token: string;
 }
 
 export type CameraMode = 'browser' | 'server' | 'mock';
