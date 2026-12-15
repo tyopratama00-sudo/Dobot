@@ -162,6 +162,8 @@ interface GoFrame {
   canvas_height: number;
   slots: { x: number; y: number; width: number; height: number; shape: string }[] | null;
 }
+/** The page timer ran out; the Langkah table says what that means. */
+export type TimeoutCommand = { type: 'timeout' };
 export interface RobotDetection {
   present?: boolean;
   fsm_state?: 'IDLE' | 'MOVING' | 'TRACKING' | 'CAPTURING' | 'DONE';
@@ -582,7 +584,7 @@ class Api {
 
   /* ---- commands */
 
-  async command(cmd: SessionCommand, _opts: { requestId?: string; timeoutMs?: number; retries?: number } = {}): Promise<SessionSnapshot> {
+  async command(cmd: SessionCommand | TimeoutCommand, _opts: { requestId?: string; timeoutMs?: number; retries?: number } = {}): Promise<SessionSnapshot> {
     if (!this.snap) throw new ApiError(404, 'NOT_FOUND', 'Session not found');
     const st = this.st;
     const s = this.snap;

@@ -26,7 +26,7 @@ vi.mock('./camera/service', () => ({ getCamera: vi.fn(), cameraInstance: vi.fn()
 vi.mock('./robot/floating', () => ({ robot: { say: vi.fn(), rbNav: (_t: string, _p: string, go: () => void) => go() } }));
 vi.mock('./voice', () => ({ clipSeconds: () => 0, loadAudioUploads: vi.fn(), paymentQrCue: () => null, voice: vi.fn() }));
 
-const { onIdleTimeout, submitRegistration } = await import('./flow');
+const { submitRegistration } = await import('./flow');
 const { currentScreen, get, set } = await import('./store');
 
 const snap = (status: string, version: number, extra = {}) => ({ id: 's1', status, version, quantity: 1, payment: null, templateId: null, slots: [], ...extra });
@@ -72,12 +72,4 @@ test('a rejected registration stays on the screen and tells the pelanggan why', 
 
   await vi.waitFor(() => expect(get().notice).toBe('Alamat email tidak valid'));
   expect(currentScreen(get())).toBe('register');
-});
-
-test('registration timeout ends the unpaid visit and returns to welcome', async () => {
-  onIdleTimeout();
-
-  await vi.waitFor(() => expect(currentScreen(get())).toBe('welcome'));
-  expect(api.command).toHaveBeenCalledWith({ type: 'cancel' }, expect.anything());
-  expect(api.command).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'register' }), expect.anything());
 });

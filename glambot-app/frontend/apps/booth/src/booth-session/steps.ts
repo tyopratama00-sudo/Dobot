@@ -1,4 +1,4 @@
-import { activePhotos, autoPick, canRetake, defaultEdit, screenForState, type BoothScreen, type PhotoTemplate, type SessionCommand, type SessionSnapshot, type SessionState } from '@photobooth/shared';
+import { activePhotos, autoPick, canRetake, DEFAULT_TEMPLATE_ID, defaultEdit, type BoothScreen, type PhotoTemplate, type SessionCommand, type SessionSnapshot, type SessionState } from '@photobooth/shared';
 
 /**
  * Langkah booth (GLOSSARY: Langkah, ADR 0005). Names are still the old status codes,
@@ -13,7 +13,9 @@ export type CustomerEvent =
       { type: 'begin' | 'register' | 'frame' | 'move' | 'retake' | 'choose_frame' | 'photos' | 'edit_done' | 'back' | 'confirm' | 'auto_complete' | 'finish' | 'cancel' | 'retry_payment' }
     >
   /** Drop the QR on screen but stay in the visit (the price changed under it). */
-  | { type: 'abandon_payment' };
+  | { type: 'abandon_payment' }
+  /** The customer went quiet for the page's time limit; the row's `timeout` says what that means. */
+  | { type: 'timeout' };
 
 /**
  * Results of async work (payment, render, print, robot). Each carries the id of the booth
@@ -98,6 +100,8 @@ type Handler<T extends BoothEventType> = (s: SessionSnapshot, e: Extract<BoothEv
 type Handlers = { [T in BoothEventType]?: Handler<T> };
 
 interface Row {
+  /** Layar of this Langkah. */
+  screen: BoothScreen;
   on?: Handlers;
   /** Events that already led here: a double tap, a stale button or a repeated result. */
   already?: BoothEventType[];
@@ -105,6 +109,8 @@ interface Row {
   back?: BoothStep;
   /** Saat restart: where a saved snapshot of this Langkah resumes; none keeps it. */
   restart?: (s: SessionSnapshot) => Transition;
+  /** Saat timeout: the event the quiet customer is taken to send ('welcome': the visit ends); none ignores it. */
+  timeout?: (s: SessionSnapshot, ctx: StepContext) => BoothEvent | 'welcome';
 }
 
 function templateFor(s: SessionSnapshot, templates: PhotoTemplate[]): PhotoTemplate {
@@ -157,17 +163,21 @@ const galleryReady: Handler<'gallery_ready'> = (_s, e) => ({ to: 'QR_READY', pat
 const anglesSkipped: Handler<'angles_skipped'> = (s) => ({ to: 'REVIEW', patch: { capture: { ...s.capture, retakeAngle: null } } });
 
 /** Every capture Langkah: skipping the rest of the poses opens Review. */
-const capture = (row: Row = {}): Row => ({ ...row, on: { ...row.on, angles_skipped: anglesSkipped } });
+const capture = (row: Partial<Row> = {}): Row => ({ screen: 'session', ...row, on: { ...row.on, angles_skipped: anglesSkipped } });
 
 const TABLE: Partial<Record<BoothStep, Row>> = {
   REGISTRATION: {
+    screen: 'register',
+    timeout: () => ({ type: 'cancel' }),
     on: {
       register: (_s, e) => ({ to: 'SELECT_PRINT', registration: { name: e.name, email: e.email, whatsapp: e.whatsapp ?? '' } }),
       cancel,
     },
   },
-  SELECT_PRINT: { on: { cancel, payment_created: paymentCreated }, already: ['register'] },
+  SELECT_PRINT: { screen: 'pay', timeout: () => ({ type: 'cancel' }), on: { cancel, payment_created: paymentCreated }, already: ['register'] },
   WAITING_PAYMENT: {
+    screen: 'pay',
+    timeout: () => ({ type: 'cancel' }),
     on: {
       cancel,
       payment_created: paymentCreated,
@@ -177,6 +187,8 @@ const TABLE: Partial<Record<BoothStep, Row>> = {
     },
   },
   PAYMENT_FAILED: {
+    screen: 'pay',
+    timeout: () => ({ type: 'cancel' }),
     on: {
       cancel,
       retry_payment: () => ({ to: 'SELECT_PRINT', patch: { payment: null } }),
@@ -186,24 +198,30 @@ const TABLE: Partial<Record<BoothStep, Row>> = {
     },
     already: ['payment_failed'],
   },
-  CANCELLED: { already: ['cancel'] },
+  CANCELLED: { screen: 'welcome', timeout: () => 'welcome', already: ['cancel'] },
   QR_READY: {
+    screen: 'qr',
+    timeout: () => ({ type: 'finish' }),
     // After a restart the QR opens before Go has answered with the link.
     on: { finish: () => ({ to: 'FINISHED' }), gallery_ready: (s, e, ctx) => (s.gallery ? null : galleryReady(s, e, ctx)) },
     already: ['gallery_ready'],
   },
-  FINISHED: { already: ['finish'] },
+  FINISHED: { screen: 'thanks', timeout: () => 'welcome', already: ['finish'] },
+  ERROR: { screen: 'error', timeout: () => 'welcome' },
   PAYMENT_SUCCESS: {
+    screen: 'pay',
     // Paid: pick the frame first; its slot ratio drives the capture preview.
     on: { begin: () => ({ to: 'FRAME_SELECTION', before: [{ type: 'flushRegistration' }] }) },
     already: ['payment_created', 'payment_confirmed'],
   },
   FRAME_SELECTION: {
+    screen: 'tpl',
+    timeout: (s, ctx) => ({ type: 'frame', templateId: (ctx.templates.find((t) => t.id === (s.templateId ?? DEFAULT_TEMPLATE_ID)) ?? ctx.templates[0]).id }),
     // Same order as the glambot kiosk: session → shooting, then robot on.
     on: { frame: (_s, e) => ({ to: 'READY', patch: { templateId: e.templateId, slots: [] }, after: [{ type: 'startShooting' }] }) },
     already: ['begin'],
   },
-  READY: capture({ on: { move: (s, e) => ({ to: 'ROBOT_MOVING', patch: { capture: { ...s.capture, angle: e.angle, shot: 0 } } }) }, already: ['begin', 'frame'] }),
+  READY: capture({ screen: 'ready', on: { move: (s, e) => ({ to: 'ROBOT_MOVING', patch: { capture: { ...s.capture, angle: e.angle, shot: 0 } } }) }, already: ['begin', 'frame'] }),
   ROBOT_MOVING: capture({ already: ['move'] }),
   POSE_GUIDANCE: capture(),
   COUNTDOWN: capture(),
@@ -211,6 +229,8 @@ const TABLE: Partial<Record<BoothStep, Row>> = {
   CAPTURE_SUCCESS: capture(),
   ANGLE_COMPLETE: capture(),
   REVIEW: {
+    screen: 'review',
+    timeout: () => ({ type: 'choose_frame' }),
     already: ['angles_skipped'],
     on: {
       retake: (s, e) =>
@@ -228,6 +248,8 @@ const TABLE: Partial<Record<BoothStep, Row>> = {
   },
   RETAKE: capture({ already: ['retake'] }),
   PHOTO_SELECTION: {
+    screen: 'pick',
+    timeout: (s, ctx) => ({ type: 'photos', photoIds: autoPick(activePhotos(s.photos).map((p) => p.id), templateFor(s, ctx.templates).photoCount) }),
     on: {
       // A photo picked again keeps the edit it had.
       photos: (s, e) => ({
@@ -240,6 +262,9 @@ const TABLE: Partial<Record<BoothStep, Row>> = {
     back: 'REVIEW',
   },
   EDITING: {
+    screen: 'edit',
+    // The edits made so far are already on the snapshot (the edit screen saves them first).
+    timeout: () => ({ type: 'edit_done', slots: [] }),
     on: {
       edit_done: (s, e) => ({ to: 'FINAL_PREVIEW', patch: { slots: withEdits(s.slots, e.slots) } }),
       auto_complete: toRendering,
@@ -248,6 +273,8 @@ const TABLE: Partial<Record<BoothStep, Row>> = {
     back: 'PHOTO_SELECTION',
   },
   FINAL_PREVIEW: {
+    screen: 'final',
+    timeout: () => ({ type: 'confirm' }),
     on: { confirm: toRendering, auto_complete: toRendering },
     already: ['edit_done'],
     back: 'EDITING',
@@ -258,6 +285,7 @@ const TABLE: Partial<Record<BoothStep, Row>> = {
    * goes back to Pratinjau, which composes and prints anew.
    */
   COMPOSING: {
+    screen: 'print',
     on: {
       // Digital only: nothing to print, print.status stays RENDERING until the gallery link.
       composed: (s) =>
@@ -278,7 +306,7 @@ const TABLE: Partial<Record<BoothStep, Row>> = {
 /** The screen of a Langkah. A digital-only package has nothing to print: it shows the QR while composing. */
 export function screenOf(s: SessionSnapshot): BoothScreen {
   if (s.status === 'COMPOSING' && s.quantity === 0) return 'qr';
-  return screenForState(s.status);
+  return TABLE[s.status]?.screen ?? 'welcome';
 }
 
 /** Where a saved Langkah resumes after the booth restarts; null: where it was. */
@@ -290,8 +318,13 @@ export type Decision = { kind: 'changed'; transition: Transition } | { kind: 'al
 
 /** (Langkah, event) → Langkah berikutnya + efek. Pure. */
 export function decide(s: SessionSnapshot, e: BoothEvent, ctx: StepContext): Decision {
-  const row = TABLE[s.status] ?? {};
+  const row: Partial<Row> = TABLE[s.status] ?? {};
   if (e.type === 'back' && row.back) return { kind: 'changed', transition: { to: row.back } };
+  if (e.type === 'timeout') {
+    const next = row.timeout?.(s, ctx);
+    if (next === 'welcome') return { kind: 'changed', transition: { to: 'IDLE' } };
+    return next ? decide(s, next, ctx) : { kind: 'rejected' };
+  }
   const handler = row.on?.[e.type] as Handler<BoothEventType> | undefined;
   const t = handler?.(s, e, ctx);
   if (t) return { kind: 'changed', transition: t };
