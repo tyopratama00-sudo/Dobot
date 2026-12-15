@@ -44,6 +44,7 @@ function fakeGo() {
       calls.push(['registration', goId, body]);
       return { name: body.name, email: body.email, whatsapp: body.whatsapp };
     },
+    configOutdated: () => void calls.push(['configOutdated']),
   };
   return Object.assign(hooks, { backend, calls, robotOff: () => void (robotReady = false), of: (kind: string) => calls.filter((c) => c[0] === kind) });
 }
@@ -670,4 +671,75 @@ test('the robot starting moves Siap to Memotret, and skipping the rest of the po
   await b.session.dispatch({ type: 'angles_skipped', sessionId: 'b-1' });
   expect(b.step()).toBe('REVIEW');
   expect(b.session.snapshot?.capture.retakeAngle).toBeNull();
+});
+
+/* ---- ganti mode bayar */
+
+test('a mode switch from admin waits while a QR is on screen, and applies at once on the package', async () => {
+  const waiting = booth('WAITING_PAYMENT', { payment: pending() });
+  const before = waiting.session.snapshot;
+
+  expect((await waiting.session.dispatch({ type: 'switch_mode' })).outcome).toBe('rejected');
+  expect(waiting.session.snapshot).toBe(before);
+  expect(waiting.session.maySwitchMode()).toBe(false);
+
+  const choosing = booth('SELECT_PRINT');
+  expect(choosing.session.maySwitchMode()).toBe(true);
+  expect((await choosing.session.dispatch({ type: 'switch_mode' })).outcome).toBe('changed');
+  expect(choosing.step()).toBe('SELECT_PRINT');
+});
+
+test('a mode switch waits while a payment request is on its way to Go', async () => {
+  const b = booth('SELECT_PRINT', {}, { goId: null });
+  let answer = () => undefined as unknown;
+  const request = b.session.paymentRequest(() => new Promise<void>((r) => (answer = r)));
+
+  expect(b.session.maySwitchMode()).toBe(false);
+  expect((await b.session.dispatch({ type: 'switch_mode' })).outcome).toBe('rejected');
+
+  answer();
+  await request;
+  expect((await b.session.dispatch({ type: 'switch_mode' })).outcome).toBe('changed');
+});
+
+/** Go's answer to a payment request the free page made. */
+function freePageAsked(b: ReturnType<typeof booth>, paid: boolean) {
+  return b.session.dispatch({
+    type: 'payment_created',
+    sessionId: 'b-1',
+    attempt: b.session.beginPaymentAttempt(),
+    goId: 'go-2',
+    orderId: 'o-2',
+    paid,
+    quantity: 1,
+    amount: paid ? 0 : 35000,
+    qrString: 'qris',
+    expiresAt: '2026-12-11T10:15:00.000Z',
+    at: new Date().toISOString(),
+    freeMode: true,
+  });
+}
+
+test('a free page asked to pay drops the QR, expires its Go session and fetches the new config', async () => {
+  const b = booth('SELECT_PRINT', {}, { goId: null });
+
+  const r = await freePageAsked(b, false);
+  await vi.advanceTimersByTimeAsync(9000);
+
+  expect(r.outcome).toBe('changed');
+  expect(b.step()).toBe('SELECT_PRINT');
+  expect(b.session.snapshot?.payment).toBeNull();
+  expect(b.session.goId).toBeNull();
+  expect(b.go.of('expire')).toEqual([['expire', 'go-2']]);
+  expect(b.go.of('configOutdated')).toHaveLength(1);
+  expect(b.go.of('paymentStatus')).toEqual([]);
+});
+
+test('a free session paid straight away is not outdated', async () => {
+  const b = booth('SELECT_PRINT', {}, { goId: null });
+
+  await freePageAsked(b, true);
+
+  expect(b.step()).toBe('PAYMENT_SUCCESS');
+  expect(b.go.of('configOutdated')).toEqual([]);
 });

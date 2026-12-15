@@ -61,6 +61,13 @@ export function onConnectivity(l: ConnListener): () => void {
   return () => connListeners.delete(l);
 }
 
+const configOutdatedListeners = new Set<() => void>();
+/** The Langkah table found the prices on screen out of date (a free page asked to pay). */
+export function onConfigOutdated(l: () => void): () => void {
+  configOutdatedListeners.add(l);
+  return () => configOutdatedListeners.delete(l);
+}
+
 export const newRequestId = () =>
   (crypto as Crypto & { randomUUID?: () => string }).randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
@@ -235,6 +242,7 @@ const goBackend: BackendPort = {
     if (typeof r?.whatsapp === 'string') registration.whatsapp = r.whatsapp;
     return registration;
   },
+  configOutdated: () => configOutdatedListeners.forEach((l) => l()),
   paymentStatus: (orderId) => go<{ status: string; paid: boolean }>('GET', `/api/payment/status/${encodeURIComponent(orderId)}`),
   async compose(goId, t, s) {
     try {
@@ -445,8 +453,15 @@ class Api {
     return this.snap;
   }
 
-  /** Qty change / retry = new Go session (price is fixed at creation); the old one is expired. */
-  async payment(quantity: number): Promise<SessionSnapshot> {
+  /**
+   * Qty change / retry = new Go session (price is fixed at creation); the old one is expired.
+   * `freeMode`: asked from the free page, which cannot show a QR.
+   */
+  async payment(quantity: number, freeMode = false): Promise<SessionSnapshot> {
+    return this.session.paymentRequest(() => this.qrPayment(quantity, freeMode));
+  }
+
+  private async qrPayment(quantity: number, freeMode: boolean): Promise<SessionSnapshot> {
     if (!this.snap || !this.pkg) throw new ApiError(404, 'NOT_FOUND', 'Session not found');
     if (!UNPAID.includes(this.st)) throw new ApiError(409, 'INVALID_TRANSITION', `payment not allowed in ${this.st}`);
     const sessionId = this.snap.id;
@@ -459,14 +474,21 @@ class Api {
       goBackend.expireSession(s.id);
       throw e;
     });
-    return this.paymentCreated(sessionId, attempt, s.id, quantity, r);
+    return this.paymentCreated(sessionId, attempt, s.id, quantity, r, freeMode);
   }
 
   /**
    * Hand Go's answer to the table. A request the visit no longer waits for (left, replaced by a
    * newer one, another session) is rejected there, and its Go session expired here.
    */
-  private async paymentCreated(sessionId: string, attempt: number, goId: string, quantity: number, r: { transaction: GoTx; session: GoSession }): Promise<SessionSnapshot> {
+  private async paymentCreated(
+    sessionId: string,
+    attempt: number,
+    goId: string,
+    quantity: number,
+    r: { transaction: GoTx; session: GoSession },
+    freeMode = false,
+  ): Promise<SessionSnapshot> {
     if (!r.transaction?.midtrans_order_id || (!r.transaction.qris_raw_string && !r.transaction.qris_url && r.transaction.status !== 'paid')) {
       goBackend.expireSession(goId);
       throw new ApiError(502, 'INVALID_PAYMENT_RESPONSE', 'Backend tidak mengembalikan ID transaksi atau QRIS yang valid.');
@@ -483,9 +505,25 @@ class Api {
       qrString: r.transaction.qris_raw_string || r.transaction.qris_url || '',
       expiresAt: r.session.expires_at,
       at: new Date().toISOString(),
+      freeMode,
     });
     if (outcome !== 'changed') goBackend.expireSession(goId);
     return snapshot ?? this.snap!;
+  }
+
+  /** Admin may switch the payment mode now (Langkah table, and no payment request on its way). */
+  maySwitchMode(): boolean {
+    return this.session.maySwitchMode();
+  }
+
+  get paymentInFlight(): boolean {
+    return this.session.paymentInFlight;
+  }
+
+  /** Let an admin mode switch through, if the visit is where it may change; false: keep the mode. */
+  async switchMode(): Promise<boolean> {
+    if (!this.snap) return this.session.maySwitchMode();
+    return (await this.session.dispatch({ type: 'switch_mode' })).outcome === 'changed';
   }
 
   /** Drop the pending QR but keep the booth session, so the customer can try again. */
@@ -494,6 +532,10 @@ class Api {
   }
 
   async applyFreeVoucher(code: string, quantity: number): Promise<SessionSnapshot> {
+    return this.session.paymentRequest(() => this.voucher(code, quantity));
+  }
+
+  private async voucher(code: string, quantity: number): Promise<SessionSnapshot> {
     if (!this.snap || !this.pkg || !UNPAID.includes(this.st)) throw new ApiError(409, 'INVALID_TRANSITION', 'Voucher hanya bisa dipakai sebelum pembayaran');
     const sessionId = this.snap.id;
     const goId = await go<GoSession>('POST', '/api/session/create', { packageId: this.pkg.id, printCount: quantity }).then((s) => s.id);
