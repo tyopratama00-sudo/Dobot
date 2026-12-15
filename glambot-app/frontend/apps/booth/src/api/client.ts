@@ -321,6 +321,11 @@ class Api {
     }
   }
 
+  /** The booth's one session (Langkah table, payment requests, admin mode switch). */
+  get booth(): BoothSession {
+    return this.session;
+  }
+
   private emit(patch: Partial<SessionSnapshot>) {
     return this.session.patch(patch);
   }
@@ -514,11 +519,6 @@ class Api {
   async switchMode(): Promise<boolean> {
     if (!this.snap) return this.session.maySwitchMode();
     return (await this.session.dispatch({ type: 'switch_mode' })).outcome === 'changed';
-  }
-
-  /** Drop the pending QR but keep the booth session, so the customer can try again. */
-  async abandonPayment(): Promise<SessionSnapshot> {
-    return (await this.session.dispatch({ type: 'abandon_payment' })).snapshot ?? this.snap!;
   }
 
   async applyFreeVoucher(code: string, quantity: number): Promise<SessionSnapshot> {

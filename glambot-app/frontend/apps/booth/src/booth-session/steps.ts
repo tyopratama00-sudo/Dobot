@@ -1,4 +1,4 @@
-import { activePhotos, autoPick, canRetake, DEFAULT_TEMPLATE_ID, defaultEdit, type BoothScreen, type PhotoTemplate, type SessionCommand, type SessionSnapshot, type SessionState } from '@photobooth/shared';
+import { activePhotos, autoPick, canRetake, randomPick, DEFAULT_TEMPLATE_ID, defaultEdit, type BoothScreen, type PhotoTemplate, type SessionCommand, type SessionSnapshot, type SessionState } from '@photobooth/shared';
 
 /**
  * Langkah booth (GLOSSARY: Langkah, ADR 0005). Names are still the old status codes,
@@ -12,8 +12,6 @@ export type CustomerEvent =
       SessionCommand,
       { type: 'begin' | 'register' | 'frame' | 'move' | 'retake' | 'choose_frame' | 'photos' | 'edit_done' | 'back' | 'confirm' | 'auto_complete' | 'finish' | 'cancel' | 'retry_payment' | 'skip_angles' }
     >
-  /** Drop the QR on screen but stay in the visit (the price changed under it). */
-  | { type: 'abandon_payment' }
   /** The customer went quiet for the page's time limit; the row's `timeout` says what that means. */
   | { type: 'timeout' };
 
@@ -98,9 +96,6 @@ export interface Transition {
   after?: Effect[];
 }
 
-/** Saat restart: a Transition, or back to Welcome (`WELCOME`: no visit kept; `after` still runs). */
-export type Restart = Transition | { to: 'WELCOME'; after?: Effect[] };
-
 /** Slot edits from the edit screen, laid over the slots the session holds. */
 export function withEdits(slots: SessionSnapshot['slots'], edits: { slotIndex: number; edit: SessionSnapshot['slots'][number]['edit'] }[]) {
   return slots.map((x) => ({ ...x, edit: edits.find((y) => y.slotIndex === x.slotIndex)?.edit ?? x.edit }));
@@ -122,13 +117,13 @@ interface Row {
   /** Tujuan tombol Kembali. */
   back?: BoothStep;
   /** Saat restart: where a saved snapshot of this Langkah resumes; none (or null) keeps it. */
-  restart?: (s: SessionSnapshot) => Restart | null;
+  restart?: (s: SessionSnapshot) => Transition | null;
   /** Boleh ganti mode bayar: nothing here is paid for or waiting to be paid. */
   switchMode?: true;
   /** Not paid yet: the payment timer runs, and the error screen may reset at once. */
   unpaid?: true;
-  /** Saat timeout: the event the quiet customer is taken to send ('welcome': the visit ends); none ignores it. */
-  timeout?: (s: SessionSnapshot, ctx: StepContext) => BoothEvent | 'welcome';
+  /** Saat timeout: the button the quiet customer is taken to press, or a Transition when there is none; none ignores it. */
+  timeout?: (s: SessionSnapshot, ctx: StepContext) => CustomerEvent | Transition;
 }
 
 function templateFor(s: SessionSnapshot, templates: PhotoTemplate[]): PhotoTemplate {
@@ -201,8 +196,11 @@ const skipAngles: Handler<'skip_angles'> = (s) => ({ to: s.status, after: [{ typ
 const capture = (row: Partial<Row> = {}): Row => ({ screen: 'session', ...row, on: { ...row.on, skip_angles: skipAngles, angles_skipped: anglesSkipped } });
 
 const toReady = (): Transition => ({ to: 'READY' });
-/** A visit that ended stays ended: the booth opens on Welcome. */
-const welcome = (): Restart => ({ to: 'WELCOME' });
+/**
+ * The visit ended: Welcome (IDLE), where flow clears it at once. The one way a visit ends, whether
+ * left alone (timeout) or found ended after a restart.
+ */
+const welcome = (): Transition => ({ to: 'IDLE' });
 
 const TABLE: Partial<Record<BoothStep, Row>> = {
   REGISTRATION: {
@@ -233,7 +231,6 @@ const TABLE: Partial<Record<BoothStep, Row>> = {
       payment_created: paymentCreated,
       payment_confirmed: paymentConfirmed,
       payment_failed: (s, e) => (s.payment?.id === e.orderId ? { to: 'PAYMENT_FAILED', patch: { payment: { ...s.payment, status: e.status } } } : null),
-      abandon_payment: () => ({ to: 'SELECT_PRINT', patch: { payment: null }, forgetGo: true, after: [{ type: 'stopPayment' }, { type: 'expireSession' }] }),
     },
     restart: () => ({ to: 'WAITING_PAYMENT', after: [{ type: 'pollPayment' }] }),
     unpaid: true,
@@ -252,7 +249,7 @@ const TABLE: Partial<Record<BoothStep, Row>> = {
     switchMode: true,
     unpaid: true,
   },
-  CANCELLED: { screen: 'welcome', timeout: () => 'welcome', already: ['cancel'], restart: welcome },
+  CANCELLED: { screen: 'welcome', timeout: welcome, already: ['cancel'], restart: welcome },
   QR_READY: {
     screen: 'qr',
     timeout: () => ({ type: 'finish' }),
@@ -260,10 +257,10 @@ const TABLE: Partial<Record<BoothStep, Row>> = {
     on: { finish: () => ({ to: 'FINISHED' }), gallery_ready: (s, e, ctx) => (s.gallery ? null : galleryReady(s, e, ctx)) },
     already: ['gallery_ready'],
   },
-  FINISHED: { screen: 'thanks', timeout: () => 'welcome', already: ['finish'], restart: welcome },
-  ERROR: { screen: 'error', timeout: () => 'welcome', restart: welcome },
-  /** Welcome after Selesai, Error or Batal left alone; flow clears the visit at once. */
-  IDLE: { screen: 'welcome', restart: welcome },
+  FINISHED: { screen: 'thanks', timeout: welcome, already: ['finish'], restart: welcome },
+  ERROR: { screen: 'error', timeout: welcome, restart: welcome },
+  /** Welcome: the visit ended (`welcome`); flow clears it at once. */
+  IDLE: { screen: 'welcome' },
   PAYMENT_SUCCESS: {
     screen: 'pay',
     // Paid: pick the frame first; its slot ratio drives the capture preview.
@@ -322,7 +319,8 @@ const TABLE: Partial<Record<BoothStep, Row>> = {
   }),
   PHOTO_SELECTION: {
     screen: 'pick',
-    timeout: (s, ctx) => ({ type: 'photos', photoIds: autoPick(activePhotos(s.photos).map((p) => p.id), templateFor(s, ctx.templates).photoCount) }),
+    // Like the Pilihkan button: a random pick, spread over the poses.
+    timeout: (s, ctx) => ({ type: 'photos', photoIds: randomPick(activePhotos(s.photos), templateFor(s, ctx.templates).photoCount) }),
     on: {
       // A photo picked again keeps the edit it had.
       photos: (s, e) => ({
@@ -392,13 +390,18 @@ export function isUnpaid(step: BoothStep): boolean {
   return TABLE[step]?.unpaid === true;
 }
 
+/** Saat timeout of this Langkah: the button pressed for the quiet customer, a Transition, or null (ignored). */
+export function timeoutOf(s: SessionSnapshot, ctx: StepContext): CustomerEvent | Transition | null {
+  return TABLE[s.status]?.timeout?.(s, ctx) ?? null;
+}
+
 /**
  * Where a saved Langkah resumes after the booth restarts; null: where it was. A Langkah this
  * booth does not know resumes on Pilih frame once paid; unpaid, the visit and its Go session end.
  */
-export function restartOf(s: SessionSnapshot): Restart | null {
+export function restartOf(s: SessionSnapshot): Transition | null {
   const row = TABLE[s.status];
-  if (!row) return s.paidAt ? { to: 'FRAME_SELECTION' } : { to: 'WELCOME', after: [{ type: 'expireSession' }] };
+  if (!row) return s.paidAt ? { to: 'FRAME_SELECTION' } : { ...welcome(), after: [{ type: 'expireSession' }] };
   return row.restart?.(s) ?? null;
 }
 
@@ -417,16 +420,16 @@ export function fromOldNames(s: SessionSnapshot): SessionSnapshot {
 
 export type Decision = { kind: 'changed'; transition: Transition } | { kind: 'already' } | { kind: 'rejected' };
 
-/** (Langkah, event) → Langkah berikutnya + efek. Pure. */
+/** (Langkah, event) → Langkah berikutnya + efek. Pure, except the random pick of a quiet customer on Pilih foto. */
 export function decide(s: SessionSnapshot, e: BoothEvent, ctx: StepContext): Decision {
   const row: Partial<Row> = TABLE[s.status] ?? {};
   if (e.type === 'back' && row.back) return { kind: 'changed', transition: { to: row.back } };
   // The mode is booth config, not session data: the Langkah stays and the switch is let through.
   if (e.type === 'switch_mode') return row.switchMode ? { kind: 'changed', transition: { to: s.status } } : { kind: 'rejected' };
   if (e.type === 'timeout') {
-    const next = row.timeout?.(s, ctx);
-    if (next === 'welcome') return { kind: 'changed', transition: { to: 'IDLE' } };
-    return next ? decide(s, next, ctx) : { kind: 'rejected' };
+    const next = timeoutOf(s, ctx);
+    if (!next) return { kind: 'rejected' };
+    return 'to' in next ? { kind: 'changed', transition: next } : decide(s, next, ctx);
   }
   const handler = row.on?.[e.type] as Handler<BoothEventType> | undefined;
   const t = handler?.(s, e, ctx);

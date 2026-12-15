@@ -1,6 +1,6 @@
 import { isTerminal, type PhotoTemplate, type RegistrationDTO, type SessionSnapshot } from '@photobooth/shared';
 
-import { decide, fromOldNames, restartOf, switchModeAllowed, type BoothEvent, type Decision, type Effect, type PendingRegistration } from './steps';
+import { decide, fromOldNames, restartOf, switchModeAllowed, timeoutOf, type BoothEvent, type CustomerEvent, type Decision, type Effect, type PendingRegistration } from './steps';
 
 /** Go backend, as far as the Langkah table needs it. */
 export interface BackendPort {
@@ -115,11 +115,7 @@ export class BoothSession {
       this.orderId = opts.initial.orderId;
       this.pendingRegistration = opts.initial.pendingRegistration ?? null;
       const t = restartOf(this.snapshot);
-      if (t?.to === 'WELCOME') {
-        const goId = this.goId;
-        for (const fx of t.after ?? []) void this.effect(fx, goId);
-        this.clear();
-      } else if (t) {
+      if (t) {
         this.patch({ ...t.patch, status: t.to });
         for (const fx of t.after ?? []) void this.effect(fx);
       }
@@ -162,6 +158,17 @@ export class BoothSession {
     } catch {
       /* ignore */
     }
+  }
+
+  /**
+   * The button the table presses for a quiet customer, so the booth can give it that button's voice
+   * and robot before dispatching it; `timeout` itself when there is none. null: nothing happens.
+   * Asked once per timeout: the pick on Pilih foto is random.
+   */
+  timeoutEvent(): CustomerEvent | null {
+    if (!this.snapshot) return null;
+    const next = timeoutOf(this.snapshot, { templates: this.opts.templates() });
+    return next === null ? null : 'to' in next ? { type: 'timeout' } : next;
   }
 
   /** One event at a time, so a double tap sees the Langkah the first tap left. */

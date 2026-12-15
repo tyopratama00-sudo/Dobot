@@ -521,20 +521,6 @@ test('only the newest payment request counts; an older one landing late is rejec
   expect(b.session.orderId).toBe('o-3');
 });
 
-test('leaving the QR drops it and any payment request still on its way', async () => {
-  const b = booth('WAITING_PAYMENT', { payment: pending() });
-  const attempt = b.session.beginPaymentAttempt();
-
-  await b.session.dispatch({ type: 'abandon_payment' });
-
-  expect(b.step()).toBe('SELECT_PRINT');
-  expect(b.session.snapshot?.payment).toBeNull();
-  expect(b.go.of('expire')).toEqual([['expire', 'go-1']]);
-  expect(b.session.goId).toBeNull();
-  expect((await created(b, attempt)).outcome).toBe('rejected');
-  expect(b.step()).toBe('SELECT_PRINT');
-});
-
 test('a payment request from before cancel is rejected', async () => {
   const b = booth('SELECT_PRINT');
   const attempt = b.session.beginPaymentAttempt();
@@ -886,6 +872,20 @@ test('a quiet customer on Pilih foto gets photos picked for the frame and goes t
   expect(ids.every((id) => ['p0', 'p1', 'p2', 'p3'].includes(id))).toBe(true);
 });
 
+test('a quiet customer on Pilih foto gets a random pick, one photo per pose, like the Pilihkan button', async () => {
+  // Two shots of each pose; the frame takes one per pose.
+  const photos = [0, 1].flatMap((a) => [photo(a), { ...photo(a), id: `p${a}b`, shot: 1 }]);
+  const picks = new Set<string>();
+  for (let i = 0; i < 30; i++) {
+    const b = booth('PHOTO_SELECTION', { photos, templateId: template.id });
+    await b.session.dispatch({ type: 'timeout' });
+    const ids = b.session.snapshot!.slots.map((x) => x.photoId);
+    expect(new Set(ids.map((id) => photos.find((p) => p.id === id)!.angle))).toEqual(new Set([0, 1]));
+    picks.add(ids.join());
+  }
+  expect(picks.size).toBeGreaterThan(1);
+});
+
 test('a quiet customer on Edit keeps the edits made so far and goes to Pratinjau', async () => {
   const b = booth('EDITING', { ...shot, templateId: template.id, slots: [{ slotIndex: 0, photoId: 'p1', edit: zoomed }] });
 
@@ -915,6 +915,30 @@ test('the QR left alone finishes, and Selesai, Error and Batal left alone go bac
     expect(screenOf(b.session.snapshot!)).toBe('welcome');
     expect(b.go.calls).toEqual([]);
   }
+});
+
+test('a quiet customer is taken to press the button of the Langkah, so the booth can give that button its voice and robot', () => {
+  const quiet: [SessionState, string | null][] = [
+    ['SELECT_PRINT', 'cancel'],
+    ['FRAME_SELECTION', 'frame'],
+    ['REVIEW', 'choose_frame'],
+    ['PHOTO_SELECTION', 'photos'],
+    ['EDITING', 'edit_done'],
+    ['FINAL_PREVIEW', 'confirm'],
+    ['QR_READY', 'finish'],
+    // No button: the visit ends.
+    ['FINISHED', 'timeout'],
+    ['READY', null],
+  ];
+  for (const [step, button] of quiet) expect(booth(step, { ...shot, paidAt }).session.timeoutEvent()?.type ?? null).toBe(button);
+});
+
+test('the button a quiet customer is taken to press moves the Langkah like the timeout', async () => {
+  const b = booth('REVIEW', { ...shot, paidAt });
+
+  await b.session.dispatch(b.session.timeoutEvent()!);
+
+  expect(b.step()).toBe('PHOTO_SELECTION');
 });
 
 test('Langkah without a timeout ignore it', async () => {
@@ -1014,13 +1038,13 @@ test('a restart in Retake goes back to Review and turns the robot off', () => {
   expect(r.go.of('robotOff')).toHaveLength(1);
 });
 
-test.each<SessionState>(['FINISHED', 'ERROR', 'CANCELLED'])('a restart in %s opens Welcome with nothing saved', (status) => {
-  const b = booth(status, { paidAt });
-  const r = restart(b);
+test.each<SessionState>(['FINISHED', 'ERROR', 'CANCELLED'])('a restart in %s opens Welcome, where the visit ends like one left alone', async (status) => {
+  const r = restart(booth(status, { paidAt }));
+  const ended = booth(status, { paidAt });
+  await ended.session.dispatch({ type: 'timeout' });
 
-  expect(r.session.snapshot).toBeNull();
-  expect(r.session.goId).toBeNull();
-  expect(readSaved(b.storage)).toBeNull();
+  expect(r.step()).toBe(ended.step());
+  expect(screenOf(r.session.snapshot!)).toBe('welcome');
   expect(r.go.calls).toEqual([]);
 });
 
@@ -1066,11 +1090,9 @@ test('an unknown Langkah of a paid visit goes back to Pilih frame', () => {
 });
 
 test('an unknown Langkah of an unpaid visit opens Welcome and expires its Go session', () => {
-  const b = savedAs('SOMETHING_NEW');
-  const r = restart(b);
+  const r = restart(savedAs('SOMETHING_NEW'));
 
-  expect(r.session.snapshot).toBeNull();
-  expect(readSaved(b.storage)).toBeNull();
+  expect(screenOf(r.session.snapshot!)).toBe('welcome');
   expect(r.go.calls).toEqual([['expire', 'go-1']]);
 });
 

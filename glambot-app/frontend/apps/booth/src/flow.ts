@@ -18,6 +18,7 @@ import {
   type SessionSnapshot,
   type SessionState,
 } from '@photobooth/shared';
+import type { CustomerEvent } from './booth-session/steps';
 import { api, ApiError, NetworkError, newRequestId, onConfigOutdated, onConnectivity, type TimeoutCommand } from './api/client';
 import { CALL_STAFF, customerMessage, NO_PHOTOS_PROBLEM } from './customer-error';
 import { getCamera, cameraInstance } from './camera/service';
@@ -761,9 +762,27 @@ export function skipSession() {
   });
 }
 
+/**
+ * What a customer button says and shows before its event is sent. A quiet customer the Langkah
+ * table moves on (timeout) gets the same, for the button the table presses for them.
+ */
+const BUTTONS: Partial<Record<CustomerEvent['type'], { busy: string; voice?: string; say: string; pose: string }>> = {
+  choose_frame: { busy: 'frames', voice: 'review_ok', say: 'Pilih fotonya, yuk!', pose: 'point' },
+  frame: { busy: 'frame', say: 'Siap foto!', pose: 'cam' },
+  photos: { busy: 'photos', voice: 'pick_ok', say: 'Saatnya edit!', pose: 'point' },
+  edit_done: { busy: 'edit_done', voice: 'edit_ok', say: 'Hampir selesai!', pose: 'cheer' },
+};
+
+/** Press a customer button: its voice and robot, then `sendIt` (guarded against double taps). */
+function press(type: CustomerEvent['type'], sendIt: () => Promise<unknown>) {
+  const b = BUTTONS[type];
+  if (!b) return void guard(type, sendIt);
+  if (b.voice) voice(b.voice);
+  robot.rbNav(b.say, b.pose, () => void guard(b.busy, sendIt));
+}
+
 export function toFrames() {
-  voice('review_ok');
-  robot.rbNav('Pilih fotonya, yuk!', 'point', () => void guard('frames', () => send({ type: 'choose_frame' })));
+  press('choose_frame', () => send({ type: 'choose_frame' }));
 }
 
 export function back() {
@@ -786,7 +805,7 @@ export function chooseTemplate(id: string) {
 }
 
 export function confirmTemplate() {
-  robot.rbNav('Siap foto!', 'cam', () => void guard('frame', () => send({ type: 'frame', templateId: currentTemplate(get()).id })));
+  press('frame', () => send({ type: 'frame', templateId: currentTemplate(get()).id }));
 }
 
 /* ------------------------------------------------------------------ pick (prototype fpk / autoFp) */
@@ -805,7 +824,12 @@ export function togglePick(id: string) {
 
 export function autoPick() {
   const s = get();
-  set({ picks: randomPick(flatPhotos(s), currentTemplate(s).photoCount) });
+  showAutoPick(randomPick(flatPhotos(s), currentTemplate(s).photoCount));
+}
+
+/** Pilihkan: the photos picked for the customer show on screen. */
+function showAutoPick(picks: string[]) {
+  set({ picks });
   robot.react('free', 'dance', 'Dipilihkan!', 'star', 1.6);
   voice('pick_auto');
 }
@@ -819,8 +843,7 @@ export function clearPicks() {
 export function confirmPicks() {
   const s = get();
   if (s.picks.length !== currentTemplate(s).photoCount) return;
-  voice('pick_ok');
-  robot.rbNav('Saatnya edit!', 'point', () => void guard('photos', () => send({ type: 'photos', photoIds: get().picks })));
+  press('photos', () => send({ type: 'photos', photoIds: get().picks }));
 }
 
 /* ------------------------------------------------------------------ edit (prototype ed() + gestures) */
@@ -890,14 +913,11 @@ export function editOp(op: EditOp) {
 }
 
 export function editDone() {
-  voice('edit_ok');
-  robot.rbNav('Hampir selesai!', 'cheer', () =>
-    void guard('edit_done', async () => {
-      clearTimeout(editTimer);
-      const slots = Object.entries(get().edits).map(([k, edit]) => ({ slotIndex: Number(k), edit }));
-      await send({ type: 'edit_done', slots });
-    }),
-  );
+  press('edit_done', async () => {
+    clearTimeout(editTimer);
+    const slots = Object.entries(get().edits).map(([k, edit]) => ({ slotIndex: Number(k), edit }));
+    await send({ type: 'edit_done', slots });
+  });
 }
 
 /* ------------------------------------------------------------------ final / print / qr / thanks */
@@ -911,16 +931,21 @@ export function finish() {
   void guard('finish', () => send({ type: 'finish' }));
 }
 
-/** The page's time limit ran out: the Langkah table says what that means (saatTimeout). */
+/**
+ * The page's time limit ran out: the Langkah table says which button the quiet customer is taken
+ * to press (saatTimeout), and the customer sees and hears that button as if they had pressed it.
+ */
 export function onIdleTimeout() {
   const s = get();
   if (s.screenPreview) return;
   // The client-side error page (no photos): like Error, a timeout goes back to Welcome.
   if (s.clientError) return resetToWelcome();
-  if (!s.session) return;
-  void guard('timeout', async () => {
+  const e = api.booth.timeoutEvent();
+  if (!e) return;
+  if (e.type === 'photos') showAutoPick(e.photoIds);
+  press(e.type, async () => {
     if (get().session?.status === 'EDITING') await flushEdits();
-    await send({ type: 'timeout' });
+    await send(e);
   });
 }
 
