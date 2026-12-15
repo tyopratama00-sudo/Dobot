@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { UNPAID_STATES, type BoothScreen } from '@photobooth/shared';
+import { type BoothScreen } from '@photobooth/shared';
+import { isUnpaid } from './booth-session/steps';
 import { currentScreen, get, set, useBooth, type BoothState } from './store';
 import { boot, onIdleTimeout } from './flow';
 import { robot } from './robot/floating';
@@ -183,7 +184,7 @@ function useTimer() {
       const show = (timer: BoothState['timer']) => (s.timer?.left !== timer?.left || s.timer?.mode !== timer?.mode) && set({ timer });
       const st = s.session?.status;
       const limit =
-        scr === 'pay' && st && UNPAID_STATES.has(st)
+        scr === 'pay' && st && isUnpaid(st)
           ? cfg.paymentSeconds
           : scr === 'register'
             ? cfg.registrationSeconds

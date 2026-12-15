@@ -1,9 +1,9 @@
 import { Component, useEffect, useState, type ReactNode } from 'react';
-import { UNPAID_STATES } from '@photobooth/shared';
 import { useBooth, set } from '../store';
 import { Bubble, HaloRobot, Robot } from '../components/basics';
 import { dev, resetToWelcome } from '../flow';
 import { devMode } from '../kiosk';
+import { isUnpaid } from '../booth-session/steps';
 import { APP_PROBLEM, NO_PHOTOS_PROBLEM, SAVE_PROBLEM } from '../customer-error';
 
 const CRASH_RELOAD_MS = 15000;
@@ -72,7 +72,7 @@ export function ErrorScreen() {
   const clientError = useBooth((s) => s.clientError);
   const resetAfter = useBooth((s) => s.config?.timeouts.errorResetSeconds ?? 90);
   const [canReset, setCanReset] = useState(false);
-  const unpaid = !session || session.status === 'REGISTRATION' || UNPAID_STATES.has(session.status);
+  const unpaid = !session || isUnpaid(session.status);
   const noPhotos = clientError?.code === 'NO_PHOTOS';
   // Session-level failure (e.g. saving the frame) carries its own customer message.
   const sessionFailed = session?.status === 'ERROR';

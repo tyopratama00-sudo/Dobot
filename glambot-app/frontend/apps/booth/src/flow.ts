@@ -18,13 +18,13 @@ import {
   type SessionSnapshot,
   type SessionState,
 } from '@photobooth/shared';
-import { api, ApiError, NetworkError, newRequestId, onConnectivity } from './api/client';
+import { api, ApiError, NetworkError, newRequestId, onConfigOutdated, onConnectivity } from './api/client';
 import { CALL_STAFF, customerMessage, NO_PHOTOS_PROBLEM } from './customer-error';
 import { getCamera, cameraInstance } from './camera/service';
 import { robot } from './robot/floating';
 import { clipSeconds, loadAudioUploads, paymentQrCue, voice } from './voice';
 import { photoPose } from './capture-pose';
-import { canSwitchMode, freeModeOutdated, modeChanged, qtyAfterModeSwitch } from './payment-mode';
+import { modeChanged, qtyAfterModeSwitch } from './payment-mode';
 import { MAX_STICKERS, type Sticker } from './stickers';
 import { currentScreen, currentTemplate, flatPhotos, get, plan, scaleMs, set, type BoothState } from './store';
 import { timeoutAction } from './timeout-flow';
@@ -94,6 +94,7 @@ export async function boot() {
     set({ online });
     if (online) void resync();
   });
+  onConfigOutdated(pricesChanged);
 
   await refreshHealth();
   await recover();
@@ -289,12 +290,11 @@ function tellCustomer(msg: string) {
 /* ------------------------------------------------------------------ welcome & payment */
 
 let payTimer: ReturnType<typeof setTimeout> | undefined;
-/** payBusy stays on until the first request of a session, so it cannot tell whether one is running. */
-let paymentRequests = 0;
 let modeSyncing = false;
 
-const requestInFlight = () => paymentRequests > 0 || !!get().busy;
-const mayPickUpMode = () => canSwitchMode(get().session?.status, requestInFlight());
+/** payBusy stays on until the first request of a session, so it cannot tell whether one is running. */
+const requestInFlight = () => api.paymentInFlight || !!get().busy;
+const mayPickUpMode = () => !get().busy && api.maySwitchMode();
 
 /**
  * Apply a mode switch from admin as soon as the customer is somewhere it is safe to do so.
@@ -311,7 +311,7 @@ export async function syncMode() {
     if (!mayPickUpMode() || !modeChanged(get().config, mode)) return;
     const config = await api.config();
     // config() falls back to paid defaults if /api/config fails: never switch on that.
-    if (modeChanged(config, mode) || !mayPickUpMode()) return;
+    if (modeChanged(config, mode) || get().busy || !(await api.switchMode())) return;
     const s = get();
     set({ config: { ...config, timingScale: s.config?.timingScale ?? config.timingScale }, qty: qtyAfterModeSwitch(s.config, config, s.qty), payError: null });
   } catch {
@@ -351,24 +351,23 @@ export async function startSession() {
   if (t === tok) set({ entering: false });
 }
 
+/** The free page was asked to pay: the table dropped the QR; tell the customer and load the new prices. */
+function pricesChanged() {
+  set({ payBusy: false, payError: 'Pengaturan harga baru saja berubah. Coba lagi, ya.' });
+  voice('pay_busy');
+  // New config moves the customer off the free page when Free Mode really is off.
+  void api
+    .config()
+    .then((config) => get().session && set({ config: { ...config, timingScale: get().config?.timingScale ?? config.timingScale } }))
+    .catch(() => undefined);
+}
+
 async function requestPayment(q: number) {
-  paymentRequests++;
   set({ payBusy: true, payError: null });
   try {
     const st = get().session?.status;
     if (st === 'PAYMENT_FAILED') await send({ type: 'retry_payment' });
-    const snap = await api.payment(q);
-    if (freeModeOutdated(get().config, snap.status)) {
-      applySnapshot(await api.abandonPayment());
-      set({ payBusy: false, payError: 'Pengaturan harga baru saja berubah. Coba lagi, ya.' });
-      voice('pay_busy');
-      // New config moves the customer off the free page when Free Mode really is off.
-      void api
-        .config()
-        .then((config) => get().session && set({ config: { ...config, timingScale: get().config?.timingScale ?? config.timingScale } }))
-        .catch(() => undefined);
-      return;
-    }
+    const snap = await api.payment(q, get().config?.freeMode === true);
     applySnapshot(snap);
     if (get().qty === q) set({ payBusy: false });
   } catch (e) {
@@ -380,8 +379,6 @@ async function requestPayment(q: number) {
     console.warn('[booth] payment failed:', e);
     set({ payBusy: false, payError: customerMessage(e, `Layanan pembayaran sedang sibuk. Coba lagi sebentar. Jika masih gagal, ${CALL_STAFF.toLowerCase()}`) });
     voice('pay_busy');
-  } finally {
-    paymentRequests--;
   }
 }
 

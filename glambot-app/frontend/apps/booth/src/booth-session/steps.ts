@@ -33,6 +33,8 @@ export type ResultEvent = { sessionId: string } & (
       qrString: string;
       expiresAt: string;
       at: string;
+      /** Asked from the free page: a QR to pay means the price changed since the config was loaded. */
+      freeMode?: boolean;
     }
   | { type: 'payment_confirmed'; orderId: string; at: string }
   | { type: 'payment_failed'; orderId: string; status: 'EXPIRED' | 'FAILED' }
@@ -48,7 +50,10 @@ export type ResultEvent = { sessionId: string } & (
   | { type: 'robot_unavailable'; userMessage: string }
 );
 
-export type BoothEvent = CustomerEvent | ResultEvent;
+/** Admin switched the payment mode (gratis, berbayar, registrasi): it applies only where the table allows it. */
+export type AdminEvent = { type: 'switch_mode' };
+
+export type BoothEvent = CustomerEvent | ResultEvent | AdminEvent;
 export type BoothEventType = BoothEvent['type'];
 
 export type PendingRegistration = { name: string; email: string; whatsapp: string };
@@ -65,8 +70,10 @@ export type Effect =
   /** Stop polling and drop any payment request still on its way. */
   | { type: 'stopPayment' }
   | { type: 'pollPayment' }
-  /** Expire the Go session the visit had before this transition. */
-  | { type: 'expireSession' }
+  /** Expire the Go session the visit had before this transition, or the one named. */
+  | { type: 'expireSession'; goId?: string }
+  /** The prices on screen are out of date: fetch the config again. */
+  | { type: 'configOutdated' }
   | { type: 'render'; template: PhotoTemplate }
   /** Ask Go for the QR target of a strip it already has, then `gallery_ready`. */
   | { type: 'galleryLinks' }
@@ -112,6 +119,10 @@ interface Row {
   back?: BoothStep;
   /** Saat restart: where a saved snapshot of this Langkah resumes; none (or null) keeps it. */
   restart?: (s: SessionSnapshot) => Restart | null;
+  /** Boleh ganti mode bayar: nothing here is paid for or waiting to be paid. */
+  switchMode?: true;
+  /** Not paid yet: the payment timer runs, and the error screen may reset at once. */
+  unpaid?: true;
 }
 
 function templateFor(s: SessionSnapshot, templates: PhotoTemplate[]): PhotoTemplate {
@@ -138,7 +149,18 @@ function toRendering(s: SessionSnapshot, _e: BoothEvent, ctx: StepContext): Tran
 const cancel = (): Transition => ({ to: 'CANCELLED', registration: null, forgetGo: true, after: [{ type: 'stopPayment' }, { type: 'expireSession' }] });
 
 /** Go made a QR (or, for a free voucher, a paid order) for this visit. */
-const paymentCreated: Handler<'payment_created'> = (_s, e) => ({
+const paymentCreated: Handler<'payment_created'> = (s, e) =>
+  e.freeMode && !e.paid
+    ? // The free page has no QR, so waiting would never end: drop it and pick up the new prices.
+      {
+        to: 'SELECT_PRINT',
+        patch: { payment: null },
+        forgetGo: true,
+        after: [{ type: 'stopPayment' }, { type: 'expireSession' }, { type: 'expireSession', goId: e.goId }, { type: 'configOutdated' }],
+      }
+    : paymentRequested(s, e);
+
+const paymentRequested = (_s: SessionSnapshot, e: Extract<BoothEvent, { type: 'payment_created' }>): Transition => ({
   to: e.paid ? 'PAYMENT_SUCCESS' : 'WAITING_PAYMENT',
   go: { goId: e.goId, orderId: e.orderId },
   patch: {
@@ -184,8 +206,10 @@ const TABLE: Partial<Record<BoothStep, Row>> = {
     },
     // Saved by the booth before Registrasi moved ahead of the package: that customer already paid.
     restart: (s) => (s.paidAt ? { to: 'PAYMENT_SUCCESS' } : null),
+    switchMode: true,
+    unpaid: true,
   },
-  SELECT_PRINT: { on: { cancel, payment_created: paymentCreated }, already: ['register'] },
+  SELECT_PRINT: { on: { cancel, payment_created: paymentCreated }, already: ['register'], switchMode: true, unpaid: true },
   WAITING_PAYMENT: {
     on: {
       cancel,
@@ -195,6 +219,7 @@ const TABLE: Partial<Record<BoothStep, Row>> = {
       abandon_payment: () => ({ to: 'SELECT_PRINT', patch: { payment: null }, forgetGo: true, after: [{ type: 'stopPayment' }, { type: 'expireSession' }] }),
     },
     restart: () => ({ to: 'WAITING_PAYMENT', after: [{ type: 'pollPayment' }] }),
+    unpaid: true,
   },
   PAYMENT_FAILED: {
     on: {
@@ -205,6 +230,8 @@ const TABLE: Partial<Record<BoothStep, Row>> = {
       payment_confirmed: paymentConfirmed,
     },
     already: ['payment_failed'],
+    switchMode: true,
+    unpaid: true,
   },
   CANCELLED: { already: ['cancel'], restart: welcome },
   QR_READY: {
@@ -319,6 +346,16 @@ export function screenOf(s: SessionSnapshot): BoothScreen {
   return screenForState(s.status);
 }
 
+/** Admin may switch the payment mode in this Langkah (none: the booth is idle). */
+export function switchModeAllowed(step: BoothStep | undefined): boolean {
+  return step === undefined || TABLE[step]?.switchMode === true;
+}
+
+/** The visit has not been paid for yet. */
+export function isUnpaid(step: BoothStep): boolean {
+  return TABLE[step]?.unpaid === true;
+}
+
 /**
  * Where a saved Langkah resumes after the booth restarts; null: where it was. A Langkah this
  * booth does not know resumes on Pilih frame once paid; unpaid, the visit and its Go session end.
@@ -348,6 +385,8 @@ export type Decision = { kind: 'changed'; transition: Transition } | { kind: 'al
 export function decide(s: SessionSnapshot, e: BoothEvent, ctx: StepContext): Decision {
   const row = TABLE[s.status] ?? {};
   if (e.type === 'back' && row.back) return { kind: 'changed', transition: { to: row.back } };
+  // The mode is booth config, not session data: the Langkah stays and the switch is let through.
+  if (e.type === 'switch_mode') return row.switchMode ? { kind: 'changed', transition: { to: s.status } } : { kind: 'rejected' };
   const handler = row.on?.[e.type] as Handler<BoothEventType> | undefined;
   const t = handler?.(s, e, ctx);
   if (t) return { kind: 'changed', transition: t };

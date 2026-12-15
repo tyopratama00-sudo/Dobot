@@ -1,6 +1,6 @@
 import { isTerminal, type PhotoTemplate, type RegistrationDTO, type SessionSnapshot } from '@photobooth/shared';
 
-import { decide, fromOldNames, restartOf, type BoothEvent, type Decision, type Effect, type PendingRegistration } from './steps';
+import { decide, fromOldNames, restartOf, switchModeAllowed, type BoothEvent, type Decision, type Effect, type PendingRegistration } from './steps';
 
 /** Go backend, as far as the Langkah table needs it. */
 export interface BackendPort {
@@ -27,6 +27,8 @@ export interface BackendPort {
   print(goId: string): Promise<void>;
   /** QR target and QR-screen preview; never rejects. */
   galleryLinks(goId: string, strip?: string): Promise<{ url: string; preview?: string }>;
+  /** Fire and forget: the prices on screen are out of date, fetch the config again. */
+  configOutdated(): void;
 }
 
 /** Go order states that end a QR without payment. */
@@ -95,6 +97,8 @@ export class BoothSession {
   private poll: ReturnType<typeof setInterval> | undefined;
   /** Bumped per payment request and when payment stops: only the newest request may land. */
   private paymentAttempt = 0;
+  /** Payment requests (QR or voucher) still waiting for Go. */
+  private paymentRequests = 0;
   private queue: Promise<unknown> = Promise.resolve();
   private listeners = new Set<(s: SessionSnapshot) => void>();
 
@@ -174,6 +178,8 @@ export class BoothSession {
     // A result of work an earlier session (or an older payment request) started.
     if ('sessionId' in e && e.sessionId !== start.id) return this.reject(e);
     if (e.type === 'payment_created' && e.attempt !== this.paymentAttempt) return this.reject(e);
+    // A request on its way may land as a QR the customer is about to scan.
+    if (e.type === 'switch_mode' && this.paymentInFlight) return this.reject(e);
     const d = decide(start, e, ctx);
     if (d.kind === 'already') return { outcome: 'already', snapshot: this.snapshot };
     if (d.kind === 'rejected') return this.reject(e);
@@ -217,9 +223,13 @@ export class BoothSession {
         return this.stopPayment();
       case 'pollPayment':
         return this.pollPayment();
-      case 'expireSession':
-        if (goId) backend.expireSession(goId);
+      case 'expireSession': {
+        const id = fx.goId ?? goId;
+        if (id) backend.expireSession(id);
         return;
+      }
+      case 'configOutdated':
+        return backend.configOutdated();
       case 'render':
         return this.render(fx.template);
       case 'galleryLinks':
@@ -236,6 +246,25 @@ export class BoothSession {
   beginPaymentAttempt(): number {
     clearInterval(this.poll);
     return ++this.paymentAttempt;
+  }
+
+  /** Run a payment request (QR or voucher); while it waits for Go the payment mode cannot change. */
+  async paymentRequest<T>(fn: () => Promise<T>): Promise<T> {
+    this.paymentRequests++;
+    try {
+      return await fn();
+    } finally {
+      this.paymentRequests--;
+    }
+  }
+
+  get paymentInFlight(): boolean {
+    return this.paymentRequests > 0;
+  }
+
+  /** Admin may switch the payment mode now: nothing paid, no QR on screen, no payment request on its way. */
+  maySwitchMode(): boolean {
+    return !this.paymentInFlight && switchModeAllowed(this.snapshot?.status);
   }
 
   /** Poll Go every 3 s while the QR on screen waits to be paid. */
