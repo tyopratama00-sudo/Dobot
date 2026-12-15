@@ -1,6 +1,7 @@
-import { DEFAULT_TEMPLATES, type SessionSnapshot, type SessionState } from '@photobooth/shared';
+import { DEFAULT_TEMPLATES, type BoothConfig, type SessionSnapshot, type SessionState } from '@photobooth/shared';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
+import { ModeSync } from './mode-sync';
 import { BoothSession, readSaved, type BackendPort } from './session';
 import { screenOf } from './steps';
 
@@ -766,6 +767,160 @@ test('a mode switch waits while a payment request is on its way to Go', async ()
   answer();
   await request;
   expect((await b.session.dispatch({ type: 'switch_mode' })).outcome).toBe('changed');
+});
+
+test('a mode switch is let through on Registrasi and after a failed payment, and refused once paid', async () => {
+  for (const step of ['REGISTRATION', 'SELECT_PRINT', 'PAYMENT_FAILED'] as const) expect((await booth(step).session.dispatch({ type: 'switch_mode' })).outcome).toBe('changed');
+  for (const step of ['PAYMENT_SUCCESS', 'FRAME_SELECTION', 'EDITING', 'QR_READY'] as const)
+    expect((await booth(step, { paidAt: '2026-12-11T10:00:00Z' }).session.dispatch({ type: 'switch_mode' })).outcome).toBe('rejected');
+});
+
+/* ---- admin mengganti mode: what the booth picks up from the config every few seconds */
+
+type Admin = { freeMode?: boolean; freeDigitalOnly?: boolean; registrationScreen?: boolean; onScreenKeyboard?: boolean; timingScale?: number };
+
+/** Admin's settings as the booth polls them, and the screen state a switch changes. */
+function adminSwitch(session: BoothSession, admin: Admin, shown: Admin, qty = 1) {
+  const view = { config: shown as BoothConfig | null, qty, busy: false, payError: 'lama' as string | null };
+  const source = {
+    /** What the cheap mode check answers. */
+    admin: admin as Admin | Error,
+    /** What the full config answers; null: the same as the check. */
+    full: null as Admin | Promise<Admin> | null,
+    configLoads: 0,
+    async mode() {
+      if (source.admin instanceof Error) throw source.admin;
+      const a = source.admin;
+      return { freeMode: a.freeMode === true, freeDigitalOnly: a.freeDigitalOnly === true, registrationScreen: a.registrationScreen === true, onScreenKeyboard: a.onScreenKeyboard !== false };
+    },
+    async config() {
+      source.configLoads++;
+      return (await (source.full ?? source.admin)) as BoothConfig;
+    },
+  };
+  const sync = new ModeSync(session, source, { config: () => view.config, qty: () => view.qty, busy: () => view.busy, show: (p) => Object.assign(view, p) });
+  return { sync, source, view };
+}
+
+/** A booth with no visit: Welcome. */
+function idle() {
+  const b = booth('SELECT_PRINT');
+  b.session.clear();
+  return b;
+}
+
+const paidMode = { freeMode: false, timingScale: 1 };
+
+test('an idle booth picks up a switch, and loads the full config only when the mode changed', async () => {
+  const m = adminSwitch(idle().session, { freeMode: true }, { freeMode: true });
+
+  await m.sync.tick();
+  expect(m.source.configLoads).toBe(0);
+
+  m.source.admin = { freeMode: false };
+  await m.sync.tick();
+  expect(m.view.config).toMatchObject({ freeMode: false });
+  expect(m.source.configLoads).toBe(1);
+});
+
+test('a switch moves a customer who has no QR yet, clears the old error and fixes the quantity', async () => {
+  const b = booth('SELECT_PRINT');
+  const m = adminSwitch(b.session, { freeMode: true, freeDigitalOnly: true }, paidMode, 5);
+
+  await m.sync.tick();
+
+  expect(m.view.config).toMatchObject({ freeMode: true, freeDigitalOnly: true });
+  expect(m.view.qty).toBe(0);
+  expect(m.view.payError).toBeNull();
+  expect(b.step()).toBe('SELECT_PRINT');
+});
+
+test('a QR on screen keeps its mode, and the switch applies once it failed', async () => {
+  const b = booth('WAITING_PAYMENT', { payment: pending() });
+  const m = adminSwitch(b.session, { freeMode: true }, paidMode);
+
+  await m.sync.tick();
+  expect(m.view.config).toMatchObject({ freeMode: false });
+  expect(m.source.configLoads).toBe(0);
+
+  await b.session.dispatch({ type: 'payment_failed', sessionId: 'b-1', orderId: 'o-1', status: 'EXPIRED' });
+  await m.sync.tick();
+  expect(m.view.config).toMatchObject({ freeMode: true });
+});
+
+test('a switch waits while a QR is being requested or a button is being handled', async () => {
+  const b = booth('SELECT_PRINT');
+  const m = adminSwitch(b.session, { freeMode: true }, paidMode);
+  let answer = () => undefined as unknown;
+  const request = b.session.paymentRequest(() => new Promise<void>((r) => (answer = r)));
+
+  await m.sync.tick();
+  expect(m.view.config).toMatchObject({ freeMode: false });
+
+  answer();
+  await request;
+  m.view.busy = true;
+  await m.sync.tick();
+  expect(m.view.config).toMatchObject({ freeMode: false });
+
+  m.view.busy = false;
+  await m.sync.tick();
+  expect(m.view.config).toMatchObject({ freeMode: true });
+});
+
+test('a QR requested while the switch is loading the config stops the switch', async () => {
+  const b = booth('SELECT_PRINT');
+  const m = adminSwitch(b.session, { freeMode: true }, paidMode);
+  let loaded = (_: Admin) => undefined as unknown;
+  m.source.full = new Promise<Admin>((r) => (loaded = r));
+
+  const syncing = m.sync.tick();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(m.source.configLoads).toBe(1);
+  const attempt = b.session.beginPaymentAttempt();
+  await b.session.paymentRequest(() => created(b, attempt));
+  loaded({ freeMode: true });
+  await syncing;
+
+  expect(m.view.config).toMatchObject({ freeMode: false });
+  expect(b.step()).toBe('WAITING_PAYMENT');
+});
+
+test('a failed check, or a full config that fell back to the paid defaults, changes nothing', async () => {
+  const m = adminSwitch(booth('SELECT_PRINT').session, {}, { freeMode: true });
+  m.source.admin = new Error('down');
+  await m.sync.tick();
+  expect(m.view.config).toEqual({ freeMode: true });
+
+  // The check says free, but the full config lost /api/config and fell back to paid.
+  m.source.admin = { freeMode: true, freeDigitalOnly: true };
+  m.source.full = paidMode;
+  await m.sync.tick();
+  expect(m.view.config).toEqual({ freeMode: true });
+  expect(m.view.qty).toBe(1);
+
+  // A failed check does not block the ticks after it.
+  m.source.full = null;
+  await m.sync.tick();
+  expect(m.view.config).toMatchObject({ freeMode: true, freeDigitalOnly: true });
+});
+
+test('Keyboard di Layar switched off reaches a customer mid-registration, and one with a QR without the other modes', async () => {
+  const m = adminSwitch(booth('REGISTRATION').session, { ...paidMode, onScreenKeyboard: false }, { ...paidMode, onScreenKeyboard: true });
+  await m.sync.tick();
+  expect(m.view.config).toMatchObject({ onScreenKeyboard: false });
+
+  const q = adminSwitch(booth('WAITING_PAYMENT', { payment: pending() }).session, { freeMode: true, onScreenKeyboard: false }, { ...paidMode, onScreenKeyboard: true });
+  await q.sync.tick();
+  expect(q.view.config).toMatchObject({ freeMode: false, onScreenKeyboard: false });
+});
+
+test('registration switched on in admin reaches a booth that is already open', async () => {
+  const m = adminSwitch(idle().session, { freeMode: true, registrationScreen: true }, { freeMode: true });
+
+  await m.sync.tick();
+
+  expect(m.view.config).toMatchObject({ freeMode: true, registrationScreen: true });
 });
 
 /** Go's answer to a payment request the free page made. */

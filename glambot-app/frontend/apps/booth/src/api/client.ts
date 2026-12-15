@@ -506,21 +506,6 @@ class Api {
     return snapshot ?? this.snap!;
   }
 
-  /** Admin may switch the payment mode now (Langkah table, and no payment request on its way). */
-  maySwitchMode(): boolean {
-    return this.session.maySwitchMode();
-  }
-
-  get paymentInFlight(): boolean {
-    return this.session.paymentInFlight;
-  }
-
-  /** Let an admin mode switch through, if the visit is where it may change; false: keep the mode. */
-  async switchMode(): Promise<boolean> {
-    if (!this.snap) return this.session.maySwitchMode();
-    return (await this.session.dispatch({ type: 'switch_mode' })).outcome === 'changed';
-  }
-
   async applyFreeVoucher(code: string, quantity: number): Promise<SessionSnapshot> {
     return this.session.paymentRequest(() => this.voucher(code, quantity));
   }

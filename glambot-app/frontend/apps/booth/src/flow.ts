@@ -18,6 +18,7 @@ import {
   type SessionSnapshot,
   type SessionState,
 } from '@photobooth/shared';
+import { ModeSync } from './booth-session/mode-sync';
 import type { CustomerEvent } from './booth-session/steps';
 import { api, ApiError, NetworkError, newRequestId, onConfigOutdated, onConnectivity, type TimeoutCommand } from './api/client';
 import { CALL_STAFF, customerMessage, NO_PHOTOS_PROBLEM } from './customer-error';
@@ -25,7 +26,6 @@ import { getCamera, cameraInstance } from './camera/service';
 import { robot } from './robot/floating';
 import { clipSeconds, loadAudioUploads, paymentQrCue, voice } from './voice';
 import { photoPose } from './capture-pose';
-import { modeChanged, qtyAfterModeSwitch } from './payment-mode';
 import { MAX_STICKERS, type Sticker } from './stickers';
 import { currentScreen, currentTemplate, flatPhotos, get, plan, scaleMs, set, type BoothState } from './store';
 
@@ -292,36 +292,11 @@ function tellCustomer(msg: string) {
 /* ------------------------------------------------------------------ welcome & payment */
 
 let payTimer: ReturnType<typeof setTimeout> | undefined;
-let modeSyncing = false;
 
-/** payBusy stays on until the first request of a session, so it cannot tell whether one is running. */
-const requestInFlight = () => api.paymentInFlight || !!get().busy;
-const mayPickUpMode = () => !get().busy && api.maySwitchMode();
+const modeSync = new ModeSync(api.booth, api, { config: () => get().config, qty: () => get().qty, busy: () => !!get().busy, show: (p) => set(p) });
 
-/**
- * Apply a mode switch from admin as soon as the customer is somewhere it is safe to do so.
- * Keyboard di Layar only changes how text is typed, so it applies on any screen.
- */
-export async function syncMode() {
-  if (modeSyncing || requestInFlight()) return;
-  modeSyncing = true;
-  try {
-    const mode = await api.mode();
-    const onScreenKeyboard = mode.onScreenKeyboard !== false;
-    const current = get().config;
-    if (current && (current.onScreenKeyboard !== false) !== onScreenKeyboard) set({ config: { ...current, onScreenKeyboard } });
-    if (!mayPickUpMode() || !modeChanged(get().config, mode)) return;
-    const config = await api.config();
-    // config() falls back to paid defaults if /api/config fails: never switch on that.
-    if (modeChanged(config, mode) || get().busy || !(await api.switchMode())) return;
-    const s = get();
-    set({ config: { ...config, timingScale: s.config?.timingScale ?? config.timingScale }, qty: qtyAfterModeSwitch(s.config, config, s.qty), payError: null });
-  } catch {
-    /* backend unreachable: the next tick tries again */
-  } finally {
-    modeSyncing = false;
-  }
-}
+/** Apply a mode switch from admin as soon as the customer is somewhere it may change. */
+export const syncMode = () => modeSync.tick();
 
 export async function startSession() {
   const s = get();
