@@ -7,9 +7,7 @@ import {
   defaultEdit,
   DEFAULT_TEMPLATE_ID,
   FILTERS,
-  nextMissingStep,
   p2,
-  sessionTip,
   togglePick as togglePickIds,
   type EditOp,
   type EditParams,
@@ -17,15 +15,15 @@ import {
 } from '@photobooth/shared';
 import { ModeSync } from './booth-session/mode-sync';
 import type { SessionSnapshot } from './booth-session/snapshot';
-import { robotOn, type BoothStep, type CustomerEvent } from './booth-session/steps';
+import type { BoothStep, CustomerEvent } from './booth-session/steps';
 import { api, ApiError, NetworkError, newRequestId, onConfigOutdated, onConnectivity, type TimeoutCommand } from './api/client';
 import { CALL_STAFF, customerMessage, NO_PHOTOS_PROBLEM } from './customer-error';
 import { getCamera, cameraInstance } from './camera/service';
 import { robot } from './robot/floating';
-import { clipSeconds, loadAudioUploads, paymentQrCue, voice } from './voice';
-import { photoPose } from './capture-pose';
+import { loadAudioUploads, paymentQrCue, voice } from './voice';
+import { showCapture, stopCapture } from './capture-view';
 import { MAX_STICKERS, type Sticker } from './stickers';
-import { currentScreen, currentTemplate, flatPhotos, get, plan, scaleMs, set, type BoothState } from './store';
+import { currentScreen, currentTemplate, flatPhotos, get, scaleMs, set, type BoothState } from './store';
 
 /** How often the booth checks whether admin switched between free and paid mode. */
 export const MODE_POLL_MS = 3000;
@@ -36,17 +34,12 @@ export const NO_PHOTOS_RESET_MS = 8000;
 /** How long the paid ticket stays up before the session begins. */
 export const PAID_HOLD_MS = 4000;
 
-/* ------------------------------------------------------------------ abort token (prototype `tok`) */
+/* ------------------------------------------------------------------ visit token (prototype `tok`) */
 
+/** Bumped when the visit ends: timers and retries of the visit before it do nothing. */
 let tok = 0;
-class Aborted extends Error {}
-const wait = (ms: number, t: number) =>
-  new Promise<void>((res, rej) => setTimeout(() => (t === tok ? res() : rej(new Aborted())), scaleMs(ms)));
-const isAbort = (e: unknown) => e instanceof Aborted;
-
 
 let unsubscribe: (() => void) | null = null;
-let captureRunning = false;
 let beginScheduled = false;
 
 /* ------------------------------------------------------------------ boot & recovery */
@@ -165,17 +158,12 @@ export function applySnapshot(next: SessionSnapshot, recovering = false) {
   const patch: Partial<BoothState> = { session: next };
   if (!prev || prev.status !== next.status || recovering) onEnterState(prev?.status ?? null, next, patch, recovering);
   set(patch);
+  showCapture(prev?.id === next.id ? prev : null, next);
   // An effect failed after the Langkah moved (e.g. ROBOT_UNAVAILABLE on a retake).
   if (next.notice && next.notice !== prev?.notice && !recovering) tellCustomer(next.notice);
 }
 
 function onEnterState(prevStatus: BoothStep | null, next: SessionSnapshot, patch: Partial<BoothState>, recovering: boolean) {
-  // Out of the Langkah where the robot runs (e.g. it never came on for a retake): stop watching it,
-  // so the next retake can start.
-  if (prevStatus && robotOn(prevStatus) && !robotOn(next.status)) {
-    tok++;
-    captureRunning = false;
-  }
   switch (next.status) {
     case 'SELECT_PRINT':
     case 'WAITING_PAYMENT':
@@ -190,12 +178,6 @@ function onEnterState(prevStatus: BoothStep | null, next: SessionSnapshot, patch
           if (t === tok) beginAfterPayment();
         }, scaleMs(PAID_HOLD_MS));
       }
-      break;
-    case 'READY':
-      void runSession(null);
-      break;
-    case 'RETAKE':
-      void runSession(next.capture.retakeAngle ?? next.retakenAngles[next.retakenAngles.length - 1] ?? 0);
       break;
     case 'FRAME_SELECTION':
       patch.tplId = next.templateId ?? DEFAULT_TEMPLATE_ID;
@@ -266,7 +248,6 @@ async function guard(name: string, fn: () => Promise<unknown>) {
   try {
     await fn();
   } catch (e) {
-    if (isAbort(e)) return;
     console.warn(`[booth] ${name} failed:`, e);
     tellCustomer(customerMessage(e));
   } finally {
@@ -501,199 +482,6 @@ export async function saveEmailChange(email: string): Promise<boolean> {
   return saved;
 }
 
-/* ------------------------------------------------------------------ capture (prototype ready() + run()) */
-
-function setCapture(p: Partial<BoothState['capture']>) {
-  set({ capture: { ...get().capture, ...p } });
-}
-
-/** Bubble after each shot; voice clip is `sess_nice_<index+1>` (≤2s, the bubble shows 2s). */
-const NICE = [
-  'Bagus banget!',
-  'Keren abis!',
-  'Nice!',
-  'Mantul!',
-  'Gaya kamu oke!',
-  'Fotogenik banget!',
-  'Posenya pas banget!',
-  'Senyumnya juara!',
-];
-
-async function runSession(retakeAngle: number | null) {
-  if (captureRunning) return;
-  captureRunning = true;
-  const t = tok;
-  const cfg = get().config!;
-  try {
-    if (retakeAngle === null) {
-      // READY: "Mulai dalam N detik"
-      // Real seconds, as many as the countdown clip lasts; admin value only when the clip is missing.
-      const clip = await clipSeconds('countdown');
-      const total = clip > 0 ? Math.ceil(clip) : (get().session?.plan.readySeconds ?? cfg.session.readySeconds);
-      set({ readyCd: total, readyTotal: total });
-      for (let cd = total; cd > 0; cd--) {
-        set({ readyCd: cd });
-        await wait(1000, t);
-      }
-    }
-    await runCapture(t, retakeAngle);
-  } catch (e) {
-    if (!isAbort(e)) {
-      console.warn('[booth] capture failed:', e);
-      set({ notice: customerMessage(e, `Robot atau kamera sedang terkendala. ${CALL_STAFF}`) });
-      await resync();
-    }
-  } finally {
-    captureRunning = false;
-  }
-}
-
-/**
- * The dobot sequence runs on its own (enabled by `begin`): it moves through the
- * presets and the Go backend auto-captures at each one. The booth only observes
- * Flask /detection + Go /api/robot/config + the session photos and mirrors that
- * into the capture screen, then hands over to REVIEW when the sequence ends.
- */
-async function runCapture(t: number, retakeAngle: number | null) {
-  if (retakeAngle === null) await sendResilient({ type: 'move', angle: 0 }, 30000);
-  const started = Date.now();
-  // No on-screen timer: the session runs until all angles are shot. This cap only rescues a stuck robot.
-  // A retake shoots one pose; cap it well below the full-session limit.
-  const limitMs = retakeAngle === null ? api.captureLimitMs : 120000;
-  let seenActive = false;
-  const count0 = get().session?.photos.length ?? 0;
-  let count = count0;
-  let angle = retakeAngle ?? Math.min(count, plan(get()).angles - 1);
-  let lastCd: number | null = null;
-  setCapture({ angle, shot: 1, phase: 'move', message: '', cd: null, shotUrl: null });
-  /** Local countdown anchored to backend shutter deadline, not poll arrival. */
-  let shutterAt: number | null = null;
-  let armedKey: number | null = null;
-  let firedKey: number | null = null;
-  /** When "Jepret!" showed; non-null until the photo arrives (or gives up). */
-  let snapAt: number | null = null;
-  /** Robot pose index whose countdown fired the last shutter; the photo is filed under it. */
-  let shotIndex: number | null = null;
-  /** Last "nice" line shown, so the next shot never repeats it. */
-  let nice = -1;
-  const ticker = setInterval(() => {
-    if (shutterAt === null || t !== tok) return;
-    const left = shutterAt - Date.now();
-    if (left <= 0) {
-      // Go fires the shutter now: "Jepret!", flash, freeze the live frame.
-      firedKey = armedKey;
-      shotIndex = armedKey;
-      shutterAt = null;
-      lastCd = null;
-      snapAt = Date.now();
-      setCapture({ phase: 'cd', freeze: true });
-      cd('snap');
-      flash();
-      const s = get().session;
-      voice('snap_' + sessionTip(s?.id ?? '', angle, 0, s?.plan.shotsPerAngle ?? 2)[3], true);
-      return;
-    }
-    const digit = left > 2000 ? 3 : left > 1000 ? 2 : 1;
-    if (digit !== lastCd) {
-      lastCd = digit;
-      setCapture({ phase: 'cd' });
-      cd(digit);
-      voice(['satu', 'dua', 'tiga'][digit - 1], digit !== 3);
-    }
-  }, 50);
-  try {
-    for (;;) {
-      await wait(250, t);
-      const [det, rc] = await Promise.all([api.robotDetection(), api.robotConfig()]);
-      const seq = det?.sequence;
-      if (seq?.total) api.setPlanAngles(seq.total);
-      const total = plan(get()).angles;
-      const robotAngle = photoPose(null, seq?.index, total);
-      const snap = await api.refreshPhotos(photoPose(shotIndex, seq?.index, total));
-      if (t !== tok) throw new Aborted();
-      if (snap) applySnapshot(snap);
-      const n = get().session?.photos.length ?? 0;
-      const robotState = det?.fsm_state;
-      if (robotState === 'MOVING' || robotState === 'TRACKING' || robotState === 'CAPTURING' || rc?.auto_capture_active) seenActive = true;
-      angle = retakeAngle ?? robotAngle ?? Math.min(total - 1, n);
-
-      if (n > count) {
-        count = n;
-        shotIndex = null;
-        if (snapAt === null) flash();
-        firedKey = armedKey;
-        shutterAt = null;
-        lastCd = null;
-        const last = get().session!.photos.at(-1)!;
-        const doneAngles = new Set(get().session!.photos.map((p) => p.angle)).size;
-        const more = retakeAngle === null && doneAngles < total;
-        if (more) nice = (nice + 1 + Math.floor(Math.random() * (NICE.length - 1))) % NICE.length;
-        const msg = retakeAngle !== null ? 'Foto baru tersimpan!' : more ? NICE[nice] : 'Mantap! Semua angle selesai.';
-        snapAt = null;
-        // "Nice" shows at once over the frozen frame; the real photo swaps in once decoded (no blank gap).
-        setCapture({ angle, phase: 'nice', cd: null, message: msg });
-        voice(retakeAngle !== null ? 'sess_retake_ok' : more ? `sess_nice_${nice + 1}` : 'sess_done');
-        await Promise.all([preload(last.previewUrl, 3000).then(() => t === tok && setCapture({ shotUrl: last.previewUrl, freeze: false })), wait(2000, t)]);
-        if (t !== tok) throw new Aborted();
-        setCapture({ shotUrl: null });
-        continue;
-      }
-      // Shot failed or never arrived: unfreeze and fall back to live view.
-      if (snapAt !== null && Date.now() - snapAt > 8000) {
-        snapAt = null;
-        setCapture({ freeze: false, cd: null });
-      }
-
-      const done =
-        det?.session_stopped ||
-        (seenActive && (seq?.complete || robotState === 'DONE')) ||
-        (!det && (retakeAngle === null ? n >= total : n > count0)) ||
-        Date.now() - started > limitMs;
-      if (done) {
-        await sendResilient({ type: 'skip_angles' }, 30000);
-        return;
-      }
-
-      // 3-2-1 only from Go's timer. Go presses shutter as "1" appears; show 1
-      // briefly, then indicate capture processing until the photo arrives.
-      // Robot moves and the prep window show no digits. Deduplicate per pose.
-      const key = seq?.index ?? -(n + 1);
-      const leftMs = rc?.auto_capture_active ? rc.auto_capture_remaining_ms : 0;
-      if (key !== firedKey && leftMs > 0 && (shutterAt === null || key !== armedKey)) {
-        armedKey = key;
-        shutterAt = Date.now() + leftMs;
-        lastCd = null;
-      }
-      if (shutterAt === null && snapAt === null) {
-        const prepEnd = robotState === 'TRACKING' && seq ? Date.now() + seq.seconds_left * 1000 : 0;
-        setCapture({ angle, phase: robotState === 'TRACKING' || robotState === 'CAPTURING' || rc?.auto_capture_active ? 'prep' : 'move', cd: null, prepEnd });
-      }
-    }
-  } finally {
-    clearInterval(ticker);
-    setCapture({ freeze: false });
-  }
-}
-
-/** Resolves once the image is decoded (or failed / timed out). */
-function preload(url: string, ms: number) {
-  return new Promise<void>((res) => {
-    const img = new Image();
-    img.onload = img.onerror = () => res();
-    setTimeout(res, ms);
-    img.src = url;
-  });
-}
-
-function cd(v: number | 'cam' | 'snap') {
-  const c = get().capture as BoothState['capture'] & { cd?: number | 'cam' | 'snap'; cdKey?: number };
-  set({ capture: { ...c, cd: v, cdKey: (c.cdKey ?? 0) + 1 } as BoothState['capture'] });
-}
-function flash() {
-  const c = get().capture as BoothState['capture'] & { flashKey?: number };
-  set({ capture: { ...c, flashKey: (c.flashKey ?? 0) + 1 } as BoothState['capture'] });
-}
-
 /* ------------------------------------------------------------------ review */
 
 export function tapReviewPhoto(angle: number, id: string) {
@@ -721,8 +509,6 @@ export function retake(angle: number) {
 
 /** "Selesai": end the robot sequence early once the frame's slots can be filled. */
 export function skipSession() {
-  captureRunning = false;
-  tok++;
   voice('sess_skip');
   robot.rbNav('Selesai!', 'cheer', () => {
     if (get().busy) return;
@@ -920,7 +706,7 @@ export function onIdleTimeout() {
 /** prototype init(); go('welcome') */
 export function resetToWelcome() {
   tok++;
-  captureRunning = false;
+  stopCapture();
   beginScheduled = false;
   clearTimeout(payTimer);
   clearTimeout(editTimer);

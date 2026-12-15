@@ -2,9 +2,9 @@ import { DEFAULT_TEMPLATES, type BoothConfig } from '@photobooth/shared';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 import { ModeSync } from './mode-sync';
-import { BoothSession, readSaved, type BackendPort } from './session';
+import { BoothSession, readSaved, type BackendPort, type RobotPort } from './session';
 import type { SessionSnapshot } from './snapshot';
-import { screenOf, type BoothStep } from './steps';
+import { screenOf, type BoothStep, type RobotObservation } from './steps';
 
 /** Go backend as the booth sees it: records every call, answers at once unless told otherwise. */
 function fakeGo() {
@@ -60,12 +60,34 @@ function fakeGo() {
   return Object.assign(hooks, { backend, calls, robotOff: () => void (robotReady = false), of: (kind: string) => calls.filter((c) => c[0] === kind) });
 }
 
+/** The Dobot as the booth sees it: each shoot it is asked to watch, and a way to report what it saw. */
+function fakeRobot() {
+  const watches: { shoot: { retakeAngle: number | null }; report: (o: RobotObservation) => Promise<unknown>; stopped: boolean }[] = [];
+  const port: RobotPort = {
+    watch: (shoot, report) => {
+      const w = { shoot, report, stopped: false };
+      watches.push(w);
+      return () => void (w.stopped = true);
+    },
+  };
+  return {
+    port,
+    watches,
+    /** Shoots still being watched. */
+    watching: () => watches.filter((w) => !w.stopped),
+    report: (o: RobotObservation) => watches.at(-1)!.report(o),
+  };
+}
+
 function memoryStorage() {
   const m = new Map<string, string>();
   return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k), m };
 }
 
 const template = DEFAULT_TEMPLATES[0];
+
+/** What every BoothSession of these tests shares: one frame, a 10-minute package, no countdown clip. */
+const defaults = { templates: () => [template], packageSeconds: () => 600, countdownClipSeconds: async () => 0 };
 
 function snapshot(status: BoothStep, extra: Partial<SessionSnapshot> = {}): SessionSnapshot {
   const now = new Date().toISOString();
@@ -109,12 +131,15 @@ const photo = (angle: number) => ({
 
 function booth(status: BoothStep, extra: Partial<SessionSnapshot> = {}, ids: { goId?: string | null } = {}) {
   const go = fakeGo();
+  const robot = fakeRobot();
   const storage = memoryStorage();
-  const session = new BoothSession({ backend: go.backend, storage, templates: () => [template] });
+  /** Length of the countdown voice clip; 0: none. */
+  const clip = { seconds: 0 };
+  const session = new BoothSession({ backend: go.backend, storage, ...defaults, countdownClipSeconds: async () => clip.seconds, robot: robot.port });
   session.start(snapshot(status, extra));
   session.goId = ids.goId === undefined ? 'go-1' : ids.goId;
   session.orderId = extra.payment?.id ?? null;
-  return { session, go, storage, step: () => session.snapshot?.status };
+  return { session, go, robot, clip, storage, step: () => session.snapshot?.status };
 }
 
 /** A QR waiting to be paid, as Go answered the payment request. */
@@ -133,7 +158,10 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-12-11T10:00:00Z'));
 });
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 test('Lanjut on registration opens the package and keeps the registration for after payment', async () => {
   const b = booth('REGISTRATION', {}, { goId: null });
@@ -382,7 +410,7 @@ test('the snapshot and Go ids survive a reload through pb.glambot', async () => 
   await b.session.dispatch({ type: 'register', name: 'Rina', email: 'rina@gmail.com' });
 
   const saved = readSaved(b.storage);
-  const reloaded = new BoothSession({ backend: fakeGo().backend, storage: b.storage, templates: () => [template], initial: saved });
+  const reloaded = new BoothSession({ backend: fakeGo().backend, storage: b.storage, ...defaults, robot: fakeRobot().port, initial: saved });
 
   expect(reloaded.snapshot?.status).toBe('SELECT_PRINT');
   expect(reloaded.pendingRegistration).toEqual({ name: 'Rina', email: 'rina@gmail.com', whatsapp: '' });
@@ -625,7 +653,7 @@ test('a restart in Menyusun hasil before the strip reached Go goes back to Prati
   b.go.onCompose = () => new Promise(() => undefined);
   await b.session.dispatch({ type: 'confirm' });
 
-  const after = new BoothSession({ backend: b.go.backend, storage: b.storage, templates: () => [template], initial: readSaved(b.storage) });
+  const after = new BoothSession({ backend: b.go.backend, storage: b.storage, ...defaults, robot: fakeRobot().port, initial: readSaved(b.storage) });
   await vi.advanceTimersByTimeAsync(0);
 
   expect(after.snapshot?.status).toBe('FINAL_PREVIEW');
@@ -643,7 +671,7 @@ test('a restart after the strip reached Go opens the QR without printing again',
   await vi.advanceTimersByTimeAsync(0);
   expect(b.session.snapshot?.print?.stripSent).toBe(true);
 
-  const after = new BoothSession({ backend: b.go.backend, storage: b.storage, templates: () => [template], initial: readSaved(b.storage) });
+  const after = new BoothSession({ backend: b.go.backend, storage: b.storage, ...defaults, robot: fakeRobot().port, initial: readSaved(b.storage) });
   await vi.advanceTimersByTimeAsync(0);
 
   expect(after.snapshot?.status).toBe('QR_READY');
@@ -724,6 +752,207 @@ test('the robot starting moves Siap to Memotret, and skipping the rest of the po
   await b.session.dispatch({ type: 'angles_skipped', sessionId: 'b-1' });
   expect(b.step()).toBe('REVIEW');
   expect(b.session.snapshot?.capture.retakeAngle).toBeNull();
+});
+
+test('Siap counts down as long as the countdown clip lasts, then the robot starts and is watched', async () => {
+  const b = booth('FRAME_SELECTION');
+  b.clip.seconds = 4.2;
+
+  await b.session.dispatch({ type: 'frame', templateId: template.id });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(b.session.snapshot?.capture).toMatchObject({ readyLeft: 5, readyTotal: 5 });
+
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(b.session.snapshot?.capture.readyLeft).toBe(4);
+  await vi.advanceTimersByTimeAsync(3999);
+  expect(b.step()).toBe('READY');
+  expect(b.robot.watching()).toEqual([]);
+
+  await vi.advanceTimersByTimeAsync(1);
+  expect(b.step()).toBe('ROBOT_MOVING');
+  expect(b.session.snapshot?.capture).toMatchObject({ angle: 0, phase: 'move' });
+  expect(b.robot.watching()).toHaveLength(1);
+});
+
+test('without a countdown clip Siap counts the seconds the admin set', async () => {
+  const b = booth('FRAME_SELECTION', { plan: { angles: 4, shotsPerAngle: 1, countdownSeconds: 3, readySeconds: 2, retakeLimit: 2 } });
+
+  await b.session.dispatch({ type: 'frame', templateId: template.id });
+  await vi.advanceTimersByTimeAsync(1999);
+  expect(b.step()).toBe('READY');
+  await vi.advanceTimersByTimeAsync(1);
+
+  expect(b.step()).toBe('ROBOT_MOVING');
+});
+
+test('the countdown of a visit that was replaced does not start the next one', async () => {
+  const b = booth('FRAME_SELECTION');
+  await b.session.dispatch({ type: 'frame', templateId: template.id });
+
+  b.session.start(snapshot('READY', { id: 'b-2' }));
+  await vi.advanceTimersByTimeAsync(5000);
+
+  expect(b.step()).toBe('READY');
+  expect(b.robot.watching()).toEqual([]);
+});
+
+test('Memotret watches the robot and shows what it reports: the pose, then the shutter countdown', async () => {
+  const b = booth('READY');
+
+  await b.session.dispatch({ type: 'move', angle: 0 });
+  expect(b.robot.watching().map((w) => w.shoot)).toEqual([{ retakeAngle: null }]);
+
+  await b.robot.report({ type: 'robot_pose', phase: 'prep', angle: 1, prepEnd: 12_000 });
+  expect(b.session.snapshot?.capture).toMatchObject({ phase: 'prep', angle: 1, prepEnd: 12_000, shutterAt: null });
+
+  await b.robot.report({ type: 'shutter_armed', at: 15_000 });
+  expect(b.step()).toBe('ROBOT_MOVING');
+  expect(b.session.snapshot?.capture).toMatchObject({ phase: 'cd', angle: 1, shutterAt: 15_000 });
+});
+
+test('each photo that arrives gets a cheer that is never the same twice in a row, and the last pose says every angle is done', async () => {
+  vi.spyOn(Math, 'random').mockReturnValue(0);
+  const b = booth('READY');
+  await b.session.dispatch({ type: 'move', angle: 0 });
+  await b.robot.report({ type: 'shutter_armed', at: 15_000 });
+
+  b.session.patch({ photos: [photo(0)] });
+  await b.robot.report({ type: 'photo_arrived', angle: 0 });
+  const first = b.session.snapshot!.capture;
+  expect(first).toMatchObject({ phase: 'nice', angle: 0, shutterAt: null });
+  expect(first.message).toBeTruthy();
+
+  b.session.patch({ photos: [photo(0), photo(1)] });
+  await b.robot.report({ type: 'photo_arrived', angle: 1 });
+  expect(b.session.snapshot!.capture.message).toBeTruthy();
+  expect(b.session.snapshot!.capture.message).not.toBe(first.message);
+
+  b.session.patch({ photos: shot.photos });
+  await b.robot.report({ type: 'photo_arrived', angle: 3 });
+  expect(b.session.snapshot!.capture).toMatchObject({ phase: 'nice', angle: 3, message: 'Mantap! Semua angle selesai.' });
+  expect(b.step()).toBe('ROBOT_MOVING');
+});
+
+test('a retake the robot cannot do goes back to Review and the robot is no longer watched', async () => {
+  const b = booth('REVIEW', shot);
+  b.go.robotOff();
+
+  await b.session.dispatch({ type: 'retake', angle: 2 });
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect(b.step()).toBe('REVIEW');
+  expect(b.robot.watches).toHaveLength(1);
+  expect(b.robot.watching()).toEqual([]);
+});
+
+test('the robot starts at the first pose still without a photo, with no cheer left from before', async () => {
+  const b = booth('READY', { photos: [photo(0), photo(1)], capture: { angle: null, shot: null, retakeAngle: null, message: 'Nice!' } });
+
+  await vi.advanceTimersByTimeAsync(0);
+  b.session.patch({});
+  const r = restart(b);
+  await vi.advanceTimersByTimeAsync(3000);
+
+  expect(r.step()).toBe('ROBOT_MOVING');
+  expect(r.session.snapshot?.capture).toMatchObject({ angle: 2, phase: 'move', message: '' });
+});
+
+test('the photo of a retake is announced as the new photo of that pose', async () => {
+  const b = booth('REVIEW', shot);
+  await b.session.dispatch({ type: 'retake', angle: 2 });
+  expect(b.robot.watching().map((w) => w.shoot)).toEqual([{ retakeAngle: 2 }]);
+
+  await b.robot.report({ type: 'photo_arrived', angle: 2 });
+
+  expect(b.session.snapshot!.capture).toMatchObject({ phase: 'nice', angle: 2, message: 'Foto baru tersimpan!' });
+});
+
+test('the robot finishing its poses opens Review once it is off and the photos are collected, and the robot is no longer watched', async () => {
+  const b = booth('READY', shot);
+  await b.session.dispatch({ type: 'move', angle: 0 });
+
+  await b.robot.report({ type: 'sequence_done' });
+  expect(b.step()).toBe('ROBOT_MOVING');
+  await vi.advanceTimersByTimeAsync(1500);
+
+  expect(b.go.calls).toEqual([['robotOff'], ['collect']]);
+  expect(b.step()).toBe('REVIEW');
+  expect(b.robot.watching()).toEqual([]);
+});
+
+test('a shoot still running when the package time plus a minute is up opens Review, as if the poses were skipped', async () => {
+  const b = booth('READY', shot);
+  await b.session.dispatch({ type: 'move', angle: 0 });
+
+  await vi.advanceTimersByTimeAsync(660_000 - 1);
+  expect(b.go.calls).toEqual([]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(b.go.calls).toEqual([['robotOff']]);
+  await vi.advanceTimersByTimeAsync(1500);
+
+  expect(b.step()).toBe('REVIEW');
+  expect(b.robot.watching()).toEqual([]);
+});
+
+test('a retake still running after two minutes opens Review', async () => {
+  const b = booth('REVIEW', shot);
+  await b.session.dispatch({ type: 'retake', angle: 2 });
+  b.go.calls.length = 0;
+
+  await vi.advanceTimersByTimeAsync(120_000 - 1);
+  expect(b.go.calls).toEqual([]);
+  await vi.advanceTimersByTimeAsync(1 + 1500);
+
+  expect(b.go.calls).toEqual([['robotOff'], ['collect']]);
+  expect(b.step()).toBe('REVIEW');
+});
+
+test('the time limit of a shoot the visit already left does nothing', async () => {
+  const b = booth('REVIEW', shot);
+  await b.session.dispatch({ type: 'retake', angle: 2 });
+  await b.session.dispatch({ type: 'angles_skipped', sessionId: 'b-1' });
+  b.go.calls.length = 0;
+
+  await vi.advanceTimersByTimeAsync(130_000);
+
+  expect(b.go.calls).toEqual([]);
+  expect(b.step()).toBe('REVIEW');
+});
+
+test('a robot that cannot be watched any more tells the customer, and the shoot waits for its limit', async () => {
+  const b = booth('READY', shot);
+  await b.session.dispatch({ type: 'move', angle: 0 });
+
+  await b.robot.report({ type: 'robot_failed', userMessage: 'Robot atau kamera sedang terkendala. Panggil staf.' });
+
+  expect(b.step()).toBe('ROBOT_MOVING');
+  expect(b.session.snapshot?.notice).toBe('Robot atau kamera sedang terkendala. Panggil staf.');
+  await vi.advanceTimersByTimeAsync(661_500);
+  expect(b.step()).toBe('REVIEW');
+  expect(b.session.snapshot?.notice ?? null).toBeNull();
+});
+
+test('what the robot reports for an earlier visit does not reach the new one', async () => {
+  const b = booth('READY', shot);
+  await b.session.dispatch({ type: 'move', angle: 0 });
+  const old = b.robot.watches[0];
+  b.session.start(snapshot('ROBOT_MOVING', { id: 'b-2', ...shot }));
+
+  expect(old.stopped).toBe(true);
+  expect((await old.report({ type: 'sequence_done' })) as { outcome: string }).toMatchObject({ outcome: 'rejected' });
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(b.go.calls).toEqual([]);
+});
+
+test('skipping the rest of the poses stops watching the robot at once, so the robot finishing too does not skip twice', async () => {
+  const b = booth('READY', shot);
+  await b.session.dispatch({ type: 'move', angle: 0 });
+
+  await b.session.dispatch({ type: 'skip_angles' });
+
+  expect(b.robot.watching()).toEqual([]);
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(b.go.calls).toEqual([['robotOff'], ['collect']]);
 });
 
 test('skipping the rest of the poses stays in Memotret until the robot is off and the photos are collected', async () => {
@@ -1156,9 +1385,10 @@ test('each Langkah shows its screen', () => {
 /** The booth restarts: a new BoothSession loads what the previous one saved. */
 function restart(b: { storage: ReturnType<typeof memoryStorage>; session?: BoothSession }) {
   const go = fakeGo();
+  const robot = fakeRobot();
   if (b.session?.snapshot) b.session.patch({}); // booth() sets the Go ids after the first save
-  const session = new BoothSession({ backend: go.backend, storage: b.storage, templates: () => [template], initial: readSaved(b.storage) });
-  return { session, go, step: () => session.snapshot?.status };
+  const session = new BoothSession({ backend: go.backend, storage: b.storage, ...defaults, robot: robot.port, initial: readSaved(b.storage) });
+  return { session, go, robot, step: () => session.snapshot?.status };
 }
 
 const paidAt = '2026-12-11T09:55:00.000Z';
@@ -1182,6 +1412,18 @@ test.each<[BoothStep, Partial<SessionSnapshot>]>([
   expect(r.step()).toBe(status);
   expect(r.session.goId).toBe('go-1');
   expect(r.go.calls).toEqual([]);
+});
+
+test.each<BoothStep>(['READY', 'ROBOT_MOVING'])('a restart in %s counts down on Siap again, then watches the robot anew', async (status) => {
+  const r = restart(booth(status, { paidAt }));
+
+  expect(r.step()).toBe('READY');
+  await vi.advanceTimersByTimeAsync(2999);
+  expect(r.robot.watching()).toEqual([]);
+  await vi.advanceTimersByTimeAsync(1);
+
+  expect(r.step()).toBe('ROBOT_MOVING');
+  expect(r.robot.watching().map((w) => w.shoot)).toEqual([{ retakeAngle: null }]);
 });
 
 test('a restart in Registrasi after payment carries on from Lunas', async () => {
@@ -1280,7 +1522,7 @@ test('an unknown Langkah of an unpaid visit opens Welcome and expires its Go ses
 test('boot drops the pb.session key the Node server left behind; only pb.glambot is written', async () => {
   const storage = memoryStorage();
   storage.setItem('pb.session', JSON.stringify({ id: 's-1', token: 't' }));
-  const session = new BoothSession({ backend: fakeGo().backend, storage, templates: () => [template] });
+  const session = new BoothSession({ backend: fakeGo().backend, storage, ...defaults, robot: fakeRobot().port });
 
   session.start(snapshot('SELECT_PRINT'));
   await session.dispatch({ type: 'cancel' });

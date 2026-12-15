@@ -2,6 +2,9 @@ import type { GalleryDTO, PaymentDTO, PhotoDTO, PrintDTO, RegistrationDTO, Sessi
 
 import type { BoothStep } from './steps';
 
+/** Tahap memotret, data inside Memotret and Retake (ADR 0005): the robot moves, the customer gets ready, 3-2-1, the photo is in. */
+export type CapturePhase = 'move' | 'prep' | 'cd' | 'nice' | '';
+
 /** The booth's visit: its Langkah and everything the screens show. Saved in `pb.glambot`. */
 export interface SessionSnapshot {
   id: string;
@@ -18,8 +21,25 @@ export interface SessionSnapshot {
   photos: PhotoDTO[];
   slots: SlotDTO[];
   retakenAngles: number[];
-  /** Capture cursor (0-based angle / shot) while in the capture phase. */
-  capture: { angle: number | null; shot: number | null; retakeAngle: number | null };
+  /**
+   * Capture cursor (0-based angle / shot) while in the capture phase, and what the robot reported
+   * (Memotret, Retake). The reported fields are absent on snapshots saved before the robot port.
+   */
+  capture: {
+    angle: number | null;
+    shot: number | null;
+    retakeAngle: number | null;
+    phase?: CapturePhase;
+    /** Epoch ms the robot's prep window ends (phase `prep`). */
+    prepEnd?: number | null;
+    /** Epoch ms Go fires the shutter (phase `cd`); the 3-2-1 counts down to it. */
+    shutterAt?: number | null;
+    /** The line over a photo just shot (phase `nice`). */
+    message?: string;
+    /** Siap: seconds left before the robot starts, of `readyTotal`. */
+    readyLeft?: number;
+    readyTotal?: number;
+  };
   print: PrintDTO | null;
   gallery: GalleryDTO | null;
   /**

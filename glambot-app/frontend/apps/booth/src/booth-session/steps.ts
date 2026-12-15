@@ -68,11 +68,27 @@ export type ResultEvent = { sessionId: string } & (
   | { type: 'printed' }
   | { type: 'print_failed'; error: string; userMessage: string | null }
   | { type: 'gallery_ready'; url: string; preview?: string; expiresAt: string }
+  /** The shoot ran past the Langkah's `captureLimit`: only rescues a stuck robot. */
+  | { type: 'capture_limit' }
   /** Robot off and the photos shot so far collected. */
   | { type: 'angles_skipped' }
   /** ROBOT_UNAVAILABLE: the robot stayed off after the retries of `enableRobot`. */
   | { type: 'robot_unavailable'; userMessage: string }
+  | RobotObservation
 );
+
+/** What the robot port reports while it watches a shoot (Memotret, Retake). */
+export type RobotObservation =
+  /** The robot moves to a pose, or holds it while the customer gets ready (until `prepEnd`, epoch ms). */
+  | { type: 'robot_pose'; phase: 'move' | 'prep'; angle: number; prepEnd: number | null }
+  /** Go fires the shutter at `at` (epoch ms). */
+  | { type: 'shutter_armed'; at: number }
+  /** A new photo of pose `angle` is on the snapshot. */
+  | { type: 'photo_arrived'; angle: number }
+  /** Every pose is shot, or the robot stopped on its own: nothing more will be shot. */
+  | { type: 'sequence_done' }
+  /** The robot or camera could not be watched any more; the shoot waits for its `captureLimit`. */
+  | { type: 'robot_failed'; userMessage: string };
 
 /** Admin switched the payment mode (gratis, berbayar, registrasi): it applies only where the table allows it. */
 export type AdminEvent = { type: 'switch_mode' };
@@ -91,6 +107,10 @@ export type Effect =
   | { type: 'skipAngles' }
   /** Go session → shooting, then robot on. */
   | { type: 'startShooting' }
+  /** Siap: count the seconds down on the snapshot, then `move`. */
+  | { type: 'readyCountdown' }
+  /** Watch the robot through the robot port; what it reports comes back as events. */
+  | { type: 'watchRobot' }
   /** Stop polling and drop any payment request still on its way. */
   | { type: 'stopPayment' }
   | { type: 'pollPayment' }
@@ -127,6 +147,8 @@ export function withEdits(slots: SessionSnapshot['slots'], edits: { slotIndex: n
 
 export interface StepContext {
   templates: PhotoTemplate[];
+  /** Length of the package the booth sells (admin), in seconds. */
+  packageSeconds: number;
 }
 
 type Handler<T extends BoothEventType> = (s: SessionSnapshot, e: Extract<BoothEvent, { type: T }>, ctx: StepContext) => Transition | null;
@@ -148,6 +170,8 @@ interface Row {
   unpaid?: true;
   /** The robot may be moving: a visit left here turns it off, and the booth watches it. */
   robot?: true;
+  /** Batas waktu Memotret (ms): a shoot still running this long after the Langkah began is cut short, as if skipped. */
+  captureLimit?: (s: SessionSnapshot, ctx: StepContext) => number;
   /** The visit is over (Welcome, Batal, Selesai): no heartbeat, no Registrasi sent. */
   ended?: true;
   /** Saat timeout: the button the quiet customer is taken to press, or a Transition when there is none; none ignores it. */
@@ -218,12 +242,41 @@ const anglesSkipped: Handler<'angles_skipped'> = (s) => ({ to: 'REVIEW', patch: 
  * Lewati sudut: the Langkah stays in Memotret until the robot is off and the photos are
  * collected, since a Review without photos is NO_PHOTOS (ADR 0005).
  */
-const skipAngles: Handler<'skip_angles'> = (s) => ({ to: s.status, after: [{ type: 'skipAngles' }] });
+const skipAngles = (s: SessionSnapshot): Transition => ({ to: s.status, after: [{ type: 'skipAngles' }] });
 
 /** Every capture Langkah: skipping the rest of the poses opens Review. */
 const capture = (row: Partial<Row> = {}): Row => ({ screen: 'session', ...row, robot: true, on: { ...row.on, skip_angles: skipAngles, angles_skipped: anglesSkipped } });
 
-const toReady = (): Transition => ({ to: 'READY' });
+/** The robot is watched (Memotret, Retake): what it reports is the phase on screen. */
+const watched = (row: Partial<Row> = {}): Row =>
+  capture({
+    ...row,
+    on: {
+      ...row.on,
+      robot_pose: (s, e) => ({ to: s.status, patch: { capture: { ...s.capture, phase: e.phase, angle: e.angle, prepEnd: e.prepEnd, shutterAt: null } } }),
+      shutter_armed: (s, e) => ({ to: s.status, patch: { capture: { ...s.capture, phase: 'cd', shutterAt: e.at } } }),
+      sequence_done: skipAngles,
+      capture_limit: skipAngles,
+      robot_failed: (s, e) => ({ to: s.status, patch: { notice: e.userMessage } }),
+      photo_arrived: (s, e) => ({ to: s.status, patch: { capture: { ...s.capture, phase: 'nice', angle: e.angle, shutterAt: null, message: cheer(s) } } }),
+    },
+  });
+
+/** Bubble after each shot; voice clip is `sess_nice_<index+1>` (≤2s, the bubble shows 2s). */
+export const NICE = ['Bagus banget!', 'Keren abis!', 'Nice!', 'Mantul!', 'Gaya kamu oke!', 'Fotogenik banget!', 'Posenya pas banget!', 'Senyumnya juara!'];
+export const RETAKE_SAVED = 'Foto baru tersimpan!';
+export const ALL_ANGLES_DONE = 'Mantap! Semua angle selesai.';
+
+/** The line over the photo that just arrived (on the snapshot): random, never the previous one. */
+function cheer(s: SessionSnapshot): string {
+  if (s.status === 'RETAKE') return RETAKE_SAVED;
+  if (new Set(s.photos.map((p) => p.angle)).size >= s.plan.angles) return ALL_ANGLES_DONE;
+  const last = NICE.indexOf(s.capture.message ?? '');
+  return NICE[(last + 1 + Math.floor(Math.random() * (NICE.length - 1))) % NICE.length];
+}
+
+/** Siap counts down again, then the robot starts. */
+const toReady = (): Transition => ({ to: 'READY', after: [{ type: 'readyCountdown' }] });
 /**
  * The visit ended: Welcome (IDLE), where flow clears it at once. The one way a visit ends, whether
  * left alone (timeout) or found ended after a restart.
@@ -300,12 +353,18 @@ const TABLE: Record<BoothStep, Row> = {
     screen: 'tpl',
     timeout: (s, ctx) => ({ type: 'frame', templateId: (ctx.templates.find((t) => t.id === (s.templateId ?? DEFAULT_TEMPLATE_ID)) ?? ctx.templates[0]).id }),
     // Same order as the glambot kiosk: session → shooting, then robot on.
-    on: { frame: (_s, e) => ({ to: 'READY', patch: { templateId: e.templateId, slots: [] }, after: [{ type: 'startShooting' }] }) },
+    on: { frame: (_s, e) => ({ to: 'READY', patch: { templateId: e.templateId, slots: [] }, after: [{ type: 'startShooting' }, { type: 'readyCountdown' }] }) },
     already: ['begin'],
   },
-  READY: capture({ screen: 'ready', on: { move: (s, e) => ({ to: 'ROBOT_MOVING', patch: { capture: { ...s.capture, angle: e.angle, shot: 0 } } }) }, already: ['begin', 'frame'] }),
+  READY: capture({
+    screen: 'ready',
+    restart: toReady,
+    on: { move: (s, e) => ({ to: 'ROBOT_MOVING', patch: { capture: { ...s.capture, angle: e.angle, shot: 0, phase: 'move', shutterAt: null, message: '' } }, after: [{ type: 'watchRobot' }] }) },
+    already: ['begin', 'frame'],
+  }),
   // Restart mid-shoot: Siap re-observes the robot.
-  ROBOT_MOVING: capture({ already: ['move'], restart: toReady }),
+  // No on-screen timer: the session runs until all poses are shot. The limit only rescues a stuck robot.
+  ROBOT_MOVING: watched({ already: ['move'], restart: toReady, captureLimit: (_s, ctx) => (ctx.packageSeconds + 60) * 1000 }),
   REVIEW: {
     screen: 'review',
     timeout: () => ({ type: 'choose_frame' }),
@@ -315,16 +374,18 @@ const TABLE: Record<BoothStep, Row> = {
         canRetake(s.retakenAngles, e.angle, s.plan.retakeLimit, s.plan.angles)
           ? {
               to: 'RETAKE',
-              patch: { retakenAngles: [...s.retakenAngles, e.angle], capture: { ...s.capture, angle: e.angle, retakeAngle: e.angle } },
+              patch: { retakenAngles: [...s.retakenAngles, e.angle], capture: { ...s.capture, angle: e.angle, retakeAngle: e.angle, phase: 'move', shutterAt: null, message: '' } },
               // Robot shoots only this pose (1-based position in the dobot sequence).
-              after: [{ type: 'enableRobot', only: [e.angle + 1] }],
+              after: [{ type: 'enableRobot', only: [e.angle + 1] }, { type: 'watchRobot' }],
             }
           : null,
       choose_frame: () => ({ to: 'PHOTO_SELECTION', patch: { slots: [] } }),
       auto_complete: toRendering,
     },
   },
-  RETAKE: capture({
+  RETAKE: watched({
+    // One pose: well below the limit of a whole shoot.
+    captureLimit: () => 120_000,
     on: {
       // Back to Review with the message; the retake chance of that pose is not spent.
       robot_unavailable: (s, e) => {
@@ -415,6 +476,11 @@ export function switchModeAllowed(step: BoothStep | undefined): boolean {
 /** The robot may be moving in this Langkah (Memotret, Retake). */
 export function robotOn(step: BoothStep): boolean {
   return rowOf(step)?.robot === true;
+}
+
+/** Batas waktu Memotret of this Langkah in ms; null: none. */
+export function captureLimitOf(s: SessionSnapshot, ctx: StepContext): number | null {
+  return rowOf(s.status)?.captureLimit?.(s, ctx) ?? null;
 }
 
 /** The visit is over: nothing more is sent for it. */

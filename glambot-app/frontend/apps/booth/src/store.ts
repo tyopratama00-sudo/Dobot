@@ -14,7 +14,8 @@ import type { Sticker } from './stickers';
 import type { SessionSnapshot } from './booth-session/snapshot';
 import { screenOf, type BoothScreen } from './booth-session/steps';
 
-export type CapturePhase = 'move' | 'prep' | 'cd' | 'nice' | '';
+export type { CapturePhase } from './booth-session/snapshot';
+import type { CapturePhase } from './booth-session/snapshot';
 
 export interface HealthState {
   acceptingSessions: boolean;

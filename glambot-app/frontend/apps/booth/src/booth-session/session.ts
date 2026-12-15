@@ -1,7 +1,24 @@
 import type { PhotoTemplate, RegistrationDTO } from '@photobooth/shared';
 
 import type { SessionSnapshot } from './snapshot';
-import { decide, fromOldNames, isEnded, restartOf, robotOn, switchModeAllowed, timeoutOf, type BoothEvent, type CustomerEvent, type Decision, type Effect, type PendingRegistration } from './steps';
+import {
+  captureLimitOf,
+  decide,
+  fromOldNames,
+  isEnded,
+  restartOf,
+  robotOn,
+  switchModeAllowed,
+  timeoutOf,
+  type BoothEvent,
+  type CustomerEvent,
+  type Decision,
+  type Effect,
+  type PendingRegistration,
+  type BoothStep,
+  type RobotObservation,
+  type StepContext,
+} from './steps';
 
 /** Go backend, as far as the Langkah table needs it. */
 export interface BackendPort {
@@ -30,6 +47,18 @@ export interface BackendPort {
   galleryLinks(goId: string, strip?: string): Promise<{ url: string; preview?: string }>;
   /** Fire and forget: the prices on screen are out of date, fetch the config again. */
   configOutdated(): void;
+}
+
+/**
+ * The Dobot, watched while it shoots (Memotret, Retake). It only observes and reports: the Langkah
+ * table turns each report into the phase on screen.
+ */
+export interface RobotPort {
+  /**
+   * Watch one shoot (`retakeAngle` null: every pose; else that one pose again). Each observation
+   * goes to `report`, which resolves once the booth has taken it. Returns the function that stops it.
+   */
+  watch(shoot: { retakeAngle: number | null }, report: (o: RobotObservation) => Promise<unknown>): () => void;
 }
 
 /** Go order states that end a QR without payment. */
@@ -75,8 +104,15 @@ export function readSaved(storage: KeyValueStorage): Saved | null {
 
 interface Options {
   backend: BackendPort;
+  robot: RobotPort;
   storage: KeyValueStorage;
   templates: () => PhotoTemplate[];
+  /** Length of the package the booth sells, in seconds. */
+  packageSeconds: () => number;
+  /** Length of the Siap countdown voice clip in seconds; 0: no clip (the admin's readySeconds count). */
+  countdownClipSeconds: () => Promise<number>;
+  /** Dev speed-up of the Siap countdown (System screen); 1 unless set. */
+  timeScale?: () => number;
   initial?: Saved | null;
 }
 
@@ -96,6 +132,10 @@ export class BoothSession {
   pendingRegistration: PendingRegistration | null = null;
   private flushing = false;
   private poll: ReturnType<typeof setInterval> | undefined;
+  /** Stops the robot port's watch of the shoot in progress. */
+  private unwatch: (() => void) | null = null;
+  /** Batas waktu Memotret (or Retake) of the Langkah the booth is in. */
+  private limit: ReturnType<typeof setTimeout> | undefined;
   /** Bumped per payment request and when payment stops: only the newest request may land. */
   private paymentAttempt = 0;
   /** Payment requests (QR or voucher) still waiting for Go. */
@@ -125,8 +165,33 @@ export class BoothSession {
 
   /** A new visit replaces whatever was held. */
   start(snap: SessionSnapshot): SessionSnapshot {
+    this.endShoot();
     this.snapshot = snap;
     return this.patch({});
+  }
+
+  private ctx(): StepContext {
+    return { templates: this.opts.templates(), packageSeconds: this.opts.packageSeconds() };
+  }
+
+  /** The Langkah just changed from `from`: the robot watch and the batas waktu Memotret follow it. */
+  private entered(from: BoothStep) {
+    const s = this.snapshot!;
+    if (robotOn(from) && !robotOn(s.status)) this.stopWatching();
+    clearTimeout(this.limit);
+    const ms = captureLimitOf(s, this.ctx());
+    if (ms !== null) this.limit = setTimeout(() => void this.dispatch({ type: 'capture_limit', sessionId: s.id }), ms);
+  }
+
+  /** No shoot any more: stop watching the robot and drop its time limit. */
+  private endShoot() {
+    this.stopWatching();
+    clearTimeout(this.limit);
+  }
+
+  private stopWatching() {
+    this.unwatch?.();
+    this.unwatch = null;
   }
 
   /** Change data inside the current Langkah, persist it and tell subscribers. */
@@ -151,6 +216,7 @@ export class BoothSession {
   /** The visit is over; left while the robot may be moving, the robot is turned off. */
   clear() {
     if (this.snapshot && robotOn(this.snapshot.status)) void this.opts.backend.disableRobot();
+    this.endShoot();
     this.stopPayment();
     this.snapshot = null;
     this.goId = null;
@@ -170,7 +236,7 @@ export class BoothSession {
    */
   timeoutEvent(): CustomerEvent | null {
     if (!this.snapshot) return null;
-    const next = timeoutOf(this.snapshot, { templates: this.opts.templates() });
+    const next = timeoutOf(this.snapshot, this.ctx());
     return next === null ? null : 'to' in next ? { type: 'timeout' } : next;
   }
 
@@ -182,7 +248,7 @@ export class BoothSession {
   }
 
   private async run(e: BoothEvent): Promise<{ outcome: Outcome; snapshot: SessionSnapshot | null }> {
-    const ctx = { templates: this.opts.templates() };
+    const ctx = this.ctx();
     const start = this.snapshot;
     if (!start) return this.reject(e);
     // A result of work an earlier session (or an older payment request) started.
@@ -207,6 +273,7 @@ export class BoothSession {
     // A message of a failed effect stays only until the Langkah moves on.
     const notice = start.notice && t.to !== start.status ? { notice: null } : {};
     const snapshot = this.patch({ ...notice, ...t.patch, status: t.to });
+    if (t.to !== start.status) this.entered(start.status);
     for (const fx of t.after ?? []) void this.effect(fx, goId);
     return { outcome: 'changed', snapshot };
   }
@@ -229,6 +296,10 @@ export class BoothSession {
       case 'startShooting':
         if (goId) backend.startShooting(goId);
         return;
+      case 'watchRobot':
+        return this.watchRobot();
+      case 'readyCountdown':
+        return this.readyCountdown();
       case 'stopPayment':
         return this.stopPayment();
       case 'pollPayment':
@@ -362,9 +433,38 @@ export class BoothSession {
     }
   }
 
+  /** Siap: the seconds the countdown clip lasts (else the admin's), shown on the snapshot; then the robot starts. */
+  private async readyCountdown() {
+    const id = this.snapshot!.id;
+    const still = () => this.snapshot?.id === id && this.snapshot.status === 'READY';
+    const clip = await this.opts.countdownClipSeconds();
+    if (!still()) return;
+    const total = clip > 0 ? Math.ceil(clip) : this.snapshot!.plan.readySeconds;
+    const second = 1000 * (this.opts.timeScale?.() ?? 1);
+    for (let left = total; left > 0; left--) {
+      this.patch({ capture: { ...this.snapshot!.capture, readyLeft: left, readyTotal: total } });
+      await sleep(second);
+      if (!still()) return;
+    }
+    // The first pose still without a photo (a restart mid-shoot carries on from there).
+    const s = this.snapshot!;
+    await this.dispatch({ type: 'move', angle: Math.min(s.photos.length, s.plan.angles - 1) });
+  }
+
+  /** What the robot reports while it shoots comes back as events of this session. One watch at a time. */
+  private watchRobot() {
+    const s = this.snapshot!;
+    const sessionId = s.id;
+    const retakeAngle = s.status === 'RETAKE' ? s.capture.retakeAngle : null;
+    this.stopWatching();
+    this.unwatch = this.opts.robot.watch({ retakeAngle }, (o) => this.dispatch({ ...o, sessionId }));
+  }
+
   /** Lewati sudut: robot off, the shot in flight collected, then Review. */
   private async skipAngles() {
     const sessionId = this.snapshot!.id;
+    // Nothing more is shot: the robot finishing on its own must not skip a second time.
+    this.stopWatching();
     await this.opts.backend.disableRobot();
     await sleep(SHOT_IN_FLIGHT_MS);
     if (this.snapshot?.id !== sessionId) return;

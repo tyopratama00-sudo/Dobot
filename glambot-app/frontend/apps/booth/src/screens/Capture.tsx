@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { nextMissingStep, p2, sessionTip, SNAP_WORDS, TIP_CATEGORY_COLORS, type TipCategory } from '@photobooth/shared';
 import { currentTemplate, slotRatio, useBooth } from '../store';
 import { Cam, LiveChip } from '../components/Cam';
@@ -101,7 +101,13 @@ export function Session() {
     : c.phase === 'nice'
       ? [null, c.message, '']
       : [null, `Pindah ke Angle ${p2(a + 1)}`, retake ? 'Robot bersiap untuk mengulang angle ini.' : 'Robot sedang mencari angle terbaik.'];
-  // prepEnd is refreshed on every poll, so this re-renders often enough for whole seconds.
+  // The robot reports prepEnd once per pose: tick here so the whole seconds count down.
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (c.phase !== 'prep' || !c.prepEnd) return;
+    const t = setInterval(() => tick((n) => n + 1), 250);
+    return () => clearInterval(t);
+  }, [c.phase, c.prepEnd]);
   const left = c.prepEnd ? Math.max(0, Math.ceil((c.prepEnd - Date.now()) / 1000)) : 0;
   const ratio = useBooth(slotRatio);
   const need = useBooth((s) => currentTemplate(s).photoCount);

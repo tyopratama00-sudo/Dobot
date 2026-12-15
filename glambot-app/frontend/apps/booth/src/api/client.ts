@@ -10,7 +10,10 @@ import {
   type SessionCommand,
 } from '@photobooth/shared';
 import { composeFrame } from '../compose';
-import { customerFacingStatus, printProblem, SAVE_PROBLEM } from '../customer-error';
+import { CALL_STAFF, customerFacingStatus, customerMessage, printProblem, SAVE_PROBLEM } from '../customer-error';
+import { preload } from '../capture-view';
+import { dobotWatcher } from '../robot/dobot';
+import { clipSeconds } from '../voice';
 // ponytail: stickers live only in the booth store (not the session snapshot), so a booth reload drops them; add to SlotDTO/session if needed.
 import { get } from '../store';
 import { BoothSession, readSaved, type BackendPort, type KeyValueStorage } from '../booth-session/session';
@@ -300,15 +303,34 @@ class Api {
   private plan = { readySeconds: DEFAULT_SETTINGS.session.readySeconds, retakeLimit: 2 };
   /** Admin "Registrasi pelanggan" (GET /api/config): a new session opens on REGISTRATION instead of SELECT_PRINT. */
   private registrationScreen = false;
-  /** Safety cap for the robot sequence: package duration + 1 min grace. */
-  get captureLimitMs() {
-    return (this.packageDurationSecs + 60) * 1000;
-  }
-
   constructor() {
     // Where a saved Langkah resumes is the table's saatRestart (BoothSession).
     const collectPhotos = async () => void (await this.refreshPhotos().catch(() => null));
-    this.session = new BoothSession({ backend: { ...goBackend, collectPhotos }, storage: browserStorage, templates: () => this.templates, initial: readSaved(browserStorage) });
+    const timeScale = () => get().config?.timingScale ?? 1;
+    const robot = dobotWatcher({
+      detection: () => this.robotDetection(),
+      config: () => this.robotConfig(),
+      refreshPhotos: async (angle) => (await this.refreshPhotos(angle).catch(() => null))?.photos.length ?? this.snap?.photos.length ?? 0,
+      photoCount: () => this.snap?.photos.length ?? 0,
+      setPlanAngles: (total) => this.setPlanAngles(total),
+      planAngles: () => this.snap?.plan.angles ?? 1,
+      photoShown: async () => {
+        const last = this.snap?.photos.at(-1);
+        if (last) await preload(last.previewUrl, 3000);
+      },
+      failureMessage: (e) => customerMessage(e, `Robot atau kamera sedang terkendala. ${CALL_STAFF}`),
+      timeScale,
+    });
+    this.session = new BoothSession({
+      backend: { ...goBackend, collectPhotos },
+      robot,
+      storage: browserStorage,
+      templates: () => this.templates,
+      packageSeconds: () => this.packageDurationSecs,
+      countdownClipSeconds: () => clipSeconds('countdown').catch(() => 0),
+      timeScale,
+      initial: readSaved(browserStorage),
+    });
     if (this.session.snapshot) {
       this.sessionId = this.session.snapshot.id;
       this.token = 'local';
@@ -544,7 +566,7 @@ class Api {
     throw new ApiError(400, 'UNSUPPORTED', 'Foto diambil oleh robot');
   }
 
-  /* ---- robot (observed by flow.runCapture) */
+  /* ---- robot (observed by the robot port, robot/dobot.ts) */
 
   async robotDetection(): Promise<RobotDetection | null> {
     try {

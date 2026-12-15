@@ -76,7 +76,7 @@ function useScreenVoice(screen: BoothScreen | 'maintenance') {
     // Polling can flip move/prep back and forth: speak each cue once per angle/shot.
     const key = `${seed}-${c.phase}-${c.angle}-${c.shot}`;
     if (screen !== 'session') return void said.current.clear(); // retake = fresh cues
-    // Countdown cue is timed to the shutter in flow.ts runCapture.
+    // Countdown cue is timed to the shutter in capture-view.ts.
     if (said.current.has(key)) return;
     said.current.add(key);
     const pose = sessionPose('prep', c.angle, c.shot, spa, seed);
