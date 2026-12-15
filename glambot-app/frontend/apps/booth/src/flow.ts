@@ -8,7 +8,6 @@ import {
   defaultEdit,
   DEFAULT_TEMPLATE_ID,
   FILTERS,
-  isTerminal,
   nextMissingStep,
   p2,
   sessionTip,
@@ -47,28 +46,6 @@ const wait = (ms: number, t: number) =>
   new Promise<void>((res, rej) => setTimeout(() => (t === tok ? res() : rej(new Aborted())), scaleMs(ms)));
 const isAbort = (e: unknown) => e instanceof Aborted;
 
-const SAVE_KEY = 'pb.session';
-function saveSession() {
-  try {
-    if (api.sessionId && api.token) localStorage.setItem(SAVE_KEY, JSON.stringify({ id: api.sessionId, token: api.token }));
-  } catch {
-    /* ignore */
-  }
-}
-function loadSaved(): { id: string; token: string } | null {
-  try {
-    return JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
-  } catch {
-    return null;
-  }
-}
-function clearSaved() {
-  try {
-    localStorage.removeItem(SAVE_KEY);
-  } catch {
-    /* ignore */
-  }
-}
 
 let unsubscribe: (() => void) | null = null;
 let captureRunning = false;
@@ -157,39 +134,12 @@ async function heartbeat() {
   }
 }
 
+/** The saved visit is already loaded, and moved by the table's saatRestart, in this same process. */
 async function recover() {
-  const saved = loadSaved();
-  let snap: SessionSnapshot | null = null;
-  if (saved) {
-    api.sessionId = saved.id;
-    api.token = saved.token;
-    try {
-      snap = await api.getSession();
-    } catch {
-      api.clear();
-      clearSaved();
-    }
-  }
-  if (!snap || isTerminal(snap.status)) {
-    try {
-      const r = await api.active();
-      if (r.session && r.token) {
-        api.sessionId = r.session.id;
-        api.token = r.token;
-        snap = r.session;
-      }
-    } catch {
-      /* no recovery possible */
-    }
-  }
-  if (snap && !isTerminal(snap.status) && snap.status !== 'FINISHED') {
-    saveSession();
-    subscribe();
-    applySnapshot(snap, true);
-  } else {
-    api.clear();
-    clearSaved();
-  }
+  const { session } = await api.active();
+  if (!session) return;
+  subscribe();
+  applySnapshot(session, true);
 }
 
 function subscribe() {
@@ -372,7 +322,6 @@ export async function startSession() {
   try {
     const r = await api.createSession();
     if (t !== tok) return;
-    saveSession();
     subscribe();
     applySnapshot(r.session);
   } catch (e) {
@@ -989,7 +938,6 @@ export function resetToWelcome() {
   unsubscribe?.();
   unsubscribe = null;
   api.clear();
-  clearSaved();
   set({
     session: null,
     entering: false,
