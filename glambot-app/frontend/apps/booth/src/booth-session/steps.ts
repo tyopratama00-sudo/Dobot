@@ -10,7 +10,7 @@ export type BoothStep = SessionState;
 export type CustomerEvent =
   | Extract<
       SessionCommand,
-      { type: 'begin' | 'register' | 'frame' | 'move' | 'retake' | 'choose_frame' | 'photos' | 'edit_done' | 'back' | 'confirm' | 'auto_complete' | 'finish' | 'cancel' | 'retry_payment' }
+      { type: 'begin' | 'register' | 'frame' | 'move' | 'retake' | 'choose_frame' | 'photos' | 'edit_done' | 'back' | 'confirm' | 'auto_complete' | 'finish' | 'cancel' | 'retry_payment' | 'skip_angles' }
     >
   /** Drop the QR on screen but stay in the visit (the price changed under it). */
   | { type: 'abandon_payment' };
@@ -44,6 +44,8 @@ export type ResultEvent = { sessionId: string } & (
   | { type: 'gallery_ready'; url: string; preview?: string; expiresAt: string }
   /** Robot off and the photos shot so far collected. */
   | { type: 'angles_skipped' }
+  /** ROBOT_UNAVAILABLE: the robot stayed off after the retries of `enableRobot`. */
+  | { type: 'robot_unavailable'; userMessage: string }
 );
 
 export type BoothEvent = CustomerEvent | ResultEvent;
@@ -54,8 +56,10 @@ export type PendingRegistration = { name: string; email: string; whatsapp: strin
 export type Effect =
   /** Save the Registrasi typed before the package on the now-paid Go session. */
   | { type: 'flushRegistration' }
-  /** Robot shoots only these poses (1-based). May fail with a customer message. */
+  /** Robot shoots only these poses (1-based). A failure comes back as `robot_unavailable`. */
   | { type: 'enableRobot'; only: number[] }
+  /** Robot off, the shot in flight collected, then `angles_skipped`. */
+  | { type: 'skipAngles' }
   /** Go session → shooting, then robot on. */
   | { type: 'startShooting' }
   /** Stop polling and drop any payment request still on its way. */
@@ -77,11 +81,9 @@ export interface Transition {
   /** The Go session and order this Langkah now belongs to. */
   go?: { goId: string; orderId: string };
   /**
-   * Awaited before the Langkah moves; a throw leaves the Langkah where it is. This is the
-   * old behaviour, kept until these effects run after the move (ADR 0005, Konsekuensi).
+   * Started after the Langkah moved, so they see the new snapshot. The Langkah moves first;
+   * an effect that fails comes back as an event (ADR 0005, Konsekuensi).
    */
-  before?: Effect[];
-  /** Started after the Langkah moved, so they see the new snapshot. */
   after?: Effect[];
 }
 
@@ -156,8 +158,14 @@ const galleryReady: Handler<'gallery_ready'> = (_s, e) => ({ to: 'QR_READY', pat
 
 const anglesSkipped: Handler<'angles_skipped'> = (s) => ({ to: 'REVIEW', patch: { capture: { ...s.capture, retakeAngle: null } } });
 
+/**
+ * Lewati sudut: the Langkah stays in Memotret until the robot is off and the photos are
+ * collected, since a Review without photos is NO_PHOTOS (ADR 0005).
+ */
+const skipAngles: Handler<'skip_angles'> = (s) => ({ to: s.status, after: [{ type: 'skipAngles' }] });
+
 /** Every capture Langkah: skipping the rest of the poses opens Review. */
-const capture = (row: Row = {}): Row => ({ ...row, on: { ...row.on, angles_skipped: anglesSkipped } });
+const capture = (row: Row = {}): Row => ({ ...row, on: { ...row.on, skip_angles: skipAngles, angles_skipped: anglesSkipped } });
 
 const TABLE: Partial<Record<BoothStep, Row>> = {
   REGISTRATION: {
@@ -195,7 +203,8 @@ const TABLE: Partial<Record<BoothStep, Row>> = {
   FINISHED: { already: ['finish'] },
   PAYMENT_SUCCESS: {
     // Paid: pick the frame first; its slot ratio drives the capture preview.
-    on: { begin: () => ({ to: 'FRAME_SELECTION', before: [{ type: 'flushRegistration' }] }) },
+    // A Registrasi that cannot be saved now is sent again by the heartbeat.
+    on: { begin: () => ({ to: 'FRAME_SELECTION', after: [{ type: 'flushRegistration' }] }) },
     already: ['payment_created', 'payment_confirmed'],
   },
   FRAME_SELECTION: {
@@ -219,14 +228,26 @@ const TABLE: Partial<Record<BoothStep, Row>> = {
               to: 'RETAKE',
               patch: { retakenAngles: [...s.retakenAngles, e.angle], capture: { ...s.capture, angle: e.angle, retakeAngle: e.angle } },
               // Robot shoots only this pose (1-based position in the dobot sequence).
-              before: [{ type: 'enableRobot', only: [e.angle + 1] }],
+              after: [{ type: 'enableRobot', only: [e.angle + 1] }],
             }
           : null,
       choose_frame: () => ({ to: 'PHOTO_SELECTION', patch: { slots: [] } }),
       auto_complete: toRendering,
     },
   },
-  RETAKE: capture({ already: ['retake'] }),
+  RETAKE: capture({
+    on: {
+      // Back to Review with the message; the retake chance of that pose is not spent.
+      robot_unavailable: (s, e) => {
+        const i = s.retakenAngles.lastIndexOf(s.capture.retakeAngle ?? -1);
+        return {
+          to: 'REVIEW',
+          patch: { retakenAngles: s.retakenAngles.filter((_, j) => j !== i), capture: { ...s.capture, retakeAngle: null }, notice: e.userMessage },
+        };
+      },
+    },
+    already: ['retake'],
+  }),
   PHOTO_SELECTION: {
     on: {
       // A photo picked again keeps the edit it had.

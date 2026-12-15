@@ -14,6 +14,10 @@ function fakeGo() {
     payment: [{ paid: false, status: 'pending' }] as ({ paid: boolean; status: string } | Error)[],
     printError: null as Error | null,
     composeError: null as Error | null,
+    /** Awaited by enableRobot and saveRegistration before they answer: a slow robot or backend. */
+    robotGate: Promise.resolve() as Promise<unknown>,
+    registrationGate: Promise.resolve() as Promise<unknown>,
+    registrationError: null as Error | null,
   };
   const backend: BackendPort = {
     paymentStatus: async (orderId) => {
@@ -38,10 +42,15 @@ function fakeGo() {
     startShooting: (goId) => void calls.push(['shooting', goId]),
     enableRobot: async (only) => {
       calls.push(['robot', only]);
+      await hooks.robotGate;
       if (!robotReady) throw Object.assign(new Error('robot busy'), { userMessage: 'Robot belum siap. Coba lagi sebentar.' });
     },
+    disableRobot: async () => void calls.push(['robotOff']),
+    collectPhotos: async () => void calls.push(['collect']),
     saveRegistration: async (goId, body) => {
       calls.push(['registration', goId, body]);
+      await hooks.registrationGate;
+      if (hooks.registrationError) throw hooks.registrationError;
       return { name: body.name, email: body.email, whatsapp: body.whatsapp };
     },
   };
@@ -134,16 +143,39 @@ test('Lanjut on registration opens the package and keeps the registration for af
   expect(b.session.pendingRegistration).toEqual({ name: 'Rina', email: 'rina@gmail.com', whatsapp: '' });
 });
 
-test('once paid, begin saves the waiting registration on the Go session, then opens frame selection', async () => {
+test('once paid, begin opens frame selection at once and saves the waiting registration on the Go session while the backend is slow', async () => {
   const b = booth('PAYMENT_SUCCESS', { paidAt: new Date().toISOString() });
   b.session.pendingRegistration = { name: 'Rina', email: 'rina@gmail.com', whatsapp: '' };
+  let answer!: () => void;
+  b.go.registrationGate = new Promise<void>((r) => (answer = r));
 
   const r = await b.session.dispatch({ type: 'begin' });
 
   expect(r.outcome).toBe('changed');
   expect(b.step()).toBe('FRAME_SELECTION');
   expect(b.go.calls).toEqual([['registration', 'go-1', { name: 'Rina', email: 'rina@gmail.com', whatsapp: '' }]]);
-  expect(r.snapshot?.registration).toEqual({ name: 'Rina', email: 'rina@gmail.com', whatsapp: '' });
+
+  answer();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(b.session.snapshot?.registration).toEqual({ name: 'Rina', email: 'rina@gmail.com', whatsapp: '' });
+  expect(b.session.pendingRegistration).toBeNull();
+});
+
+test('begin opens frame selection even when the registration cannot be saved; the heartbeat sends it again', async () => {
+  const b = booth('PAYMENT_SUCCESS', { paidAt: new Date().toISOString() });
+  b.session.pendingRegistration = { name: 'Rina', email: 'rina@gmail.com', whatsapp: '' };
+  b.go.registrationError = Object.assign(new Error('Bad Gateway'), { status: 502 });
+
+  await b.session.dispatch({ type: 'begin' });
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect(b.step()).toBe('FRAME_SELECTION');
+  expect(b.session.pendingRegistration).toEqual({ name: 'Rina', email: 'rina@gmail.com', whatsapp: '' });
+
+  b.go.registrationError = null;
+  await b.session.flushRegistration();
+  expect(b.go.of('registration')).toHaveLength(2);
+  expect(b.session.snapshot?.registration).toEqual({ name: 'Rina', email: 'rina@gmail.com', whatsapp: '' });
   expect(b.session.pendingRegistration).toBeNull();
 });
 
@@ -171,8 +203,10 @@ test('picking a frame gets the customer ready and starts shooting on the Go sess
 
 const shot = { photos: [photo(0), photo(1), photo(2), photo(3)] };
 
-test('retake turns the robot on for that one pose, then moves to Retake', async () => {
+test('retake moves to Retake at once, then turns the robot on for that one pose', async () => {
   const b = booth('REVIEW', shot);
+  let ready!: () => void;
+  b.go.robotGate = new Promise<void>((r) => (ready = r));
 
   const r = await b.session.dispatch({ type: 'retake', angle: 2 });
 
@@ -180,16 +214,38 @@ test('retake turns the robot on for that one pose, then moves to Retake', async 
   expect(b.step()).toBe('RETAKE');
   expect(b.go.calls).toEqual([['robot', [3]]]);
   expect(b.session.snapshot).toMatchObject({ retakenAngles: [2], capture: { angle: 2, retakeAngle: 2 } });
+
+  ready();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(b.step()).toBe('RETAKE');
+  expect(b.session.snapshot?.notice ?? null).toBeNull();
 });
 
-test('retake with the robot unavailable stays on Review and tells the customer', async () => {
+test('retake with the robot unavailable goes back to Review, tells the customer, and keeps the retake chance', async () => {
   const b = booth('REVIEW', shot);
   b.go.robotOff();
 
-  await expect(b.session.dispatch({ type: 'retake', angle: 2 })).rejects.toMatchObject({ userMessage: 'Robot belum siap. Coba lagi sebentar.' });
+  expect((await b.session.dispatch({ type: 'retake', angle: 2 })).outcome).toBe('changed');
+  await vi.advanceTimersByTimeAsync(0);
 
   expect(b.step()).toBe('REVIEW');
-  expect(b.session.snapshot?.retakenAngles).toEqual([]);
+  expect(b.session.snapshot).toMatchObject({ retakenAngles: [], notice: 'Robot belum siap. Coba lagi sebentar.', capture: { retakeAngle: null } });
+  expect(screenOf(b.session.snapshot!)).toBe('review');
+
+  // The chance is still there, and the message goes with the next Langkah.
+  expect((await b.session.dispatch({ type: 'retake', angle: 2 })).outcome).toBe('changed');
+  expect(b.session.snapshot).toMatchObject({ status: 'RETAKE', retakenAngles: [2], notice: null });
+});
+
+test('a robot failure of a retake the visit already left is rejected', async () => {
+  const b = booth('REVIEW', shot);
+
+  await b.session.dispatch({ type: 'retake', angle: 2 });
+  await b.session.dispatch({ type: 'angles_skipped', sessionId: 'b-1' });
+  const r = await b.session.dispatch({ type: 'robot_unavailable', sessionId: 'b-1', userMessage: 'Robot belum siap.' });
+
+  expect(r.outcome).toBe('rejected');
+  expect(b.session.snapshot).toMatchObject({ status: 'REVIEW', retakenAngles: [2] });
 });
 
 test('a pose already retaken cannot be retaken again', async () => {
@@ -670,4 +726,28 @@ test('the robot starting moves Siap to Memotret, and skipping the rest of the po
   await b.session.dispatch({ type: 'angles_skipped', sessionId: 'b-1' });
   expect(b.step()).toBe('REVIEW');
   expect(b.session.snapshot?.capture.retakeAngle).toBeNull();
+});
+
+test('skipping the rest of the poses stays in Memotret until the robot is off and the photos are collected', async () => {
+  const b = booth('ROBOT_MOVING', shot);
+
+  expect((await b.session.dispatch({ type: 'skip_angles' })).outcome).toBe('changed');
+  expect(b.step()).toBe('ROBOT_MOVING');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(b.go.calls).toEqual([['robotOff']]);
+
+  // The shot in flight lands in storage first.
+  await vi.advanceTimersByTimeAsync(1400);
+  expect(b.step()).toBe('ROBOT_MOVING');
+  await vi.advanceTimersByTimeAsync(100);
+  expect(b.go.calls).toEqual([['robotOff'], ['collect']]);
+  expect(b.step()).toBe('REVIEW');
+});
+
+test('skipping outside the capture Langkah does nothing', async () => {
+  const b = booth('REVIEW', shot);
+
+  expect((await b.session.dispatch({ type: 'skip_angles' })).outcome).toBe('rejected');
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(b.go.calls).toEqual([]);
 });

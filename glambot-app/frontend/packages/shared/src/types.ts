@@ -98,6 +98,11 @@ export interface SessionSnapshot {
    * on the paid backend session; absent/null = none (switch off).
    */
   registration?: RegistrationDTO | null;
+  /**
+   * Customer message of an effect that failed after the Langkah moved (e.g. the robot stayed
+   * unavailable on a retake). Dropped by the next Langkah change; absent/null = none.
+   */
+  notice?: string | null;
   version: number;
   updatedAt: string;
 }

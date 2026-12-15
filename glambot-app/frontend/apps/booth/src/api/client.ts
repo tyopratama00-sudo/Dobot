@@ -204,8 +204,8 @@ const browserStorage: KeyValueStorage = {
   removeItem: (k) => localStorage.removeItem(k),
 };
 
-/** The Go side of the Langkah table's effects. */
-const goBackend: BackendPort = {
+/** The Go side of the Langkah table's effects (`collectPhotos` is the Api's own `refreshPhotos`). */
+const goBackend: Omit<BackendPort, 'collectPhotos'> = {
   expireSession: (goId) => void go('PATCH', `/api/session/${goId}/status`, { status: 'expired' }).catch(() => undefined),
   startShooting: (goId) =>
     void go('PATCH', `/api/session/${goId}/status`, { status: 'shooting' })
@@ -224,6 +224,7 @@ const goBackend: BackendPort = {
       }
     }
   },
+  disableRobot: async () => void (await go('POST', '/api/robot/disable').catch(() => undefined)),
   /**
    * PUT /api/session/{goId}/registration. The backend validates and normalises both fields;
    * its 400/410 message is the user message. Without `whatsapp` the backend keeps the stored
@@ -318,7 +319,8 @@ class Api {
       this.sessionId = saved.snap.id;
       this.token = 'local';
     }
-    this.session = new BoothSession({ backend: goBackend, storage: browserStorage, templates: () => this.templates, initial });
+    const collectPhotos = async () => void (await this.refreshPhotos().catch(() => null));
+    this.session = new BoothSession({ backend: { ...goBackend, collectPhotos }, storage: browserStorage, templates: () => this.templates, initial });
     if (initial?.snap.status === 'WAITING_PAYMENT') this.session.pollPayment();
     if (saved?.snap.status === 'RETAKE') void go('POST', '/api/robot/disable').catch(() => undefined);
   }
@@ -587,13 +589,6 @@ class Api {
     const st = this.st;
     const s = this.snap;
     switch (cmd.type) {
-      case 'skip_angles':
-        if (!CAPTURE_STATES.has(st)) return s;
-        await go('POST', '/api/robot/disable').catch(() => undefined);
-        await sleep(1500); // the shot in flight lands in storage
-        await this.refreshPhotos();
-        // All angles stay listed; the ones never shot show as empty in Review.
-        return (await this.session.dispatch({ type: 'angles_skipped', sessionId: s.id })).snapshot ?? s;
       case 'countdown':
       case 'capture':
       case 'capture_failed':
