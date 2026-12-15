@@ -751,3 +751,141 @@ test('skipping outside the capture Langkah does nothing', async () => {
   await vi.advanceTimersByTimeAsync(2000);
   expect(b.go.calls).toEqual([]);
 });
+
+/* ---- restart di setiap Langkah */
+
+/** The booth restarts: a new BoothSession loads what the previous one saved. */
+function restart(b: { storage: ReturnType<typeof memoryStorage>; session?: BoothSession }) {
+  const go = fakeGo();
+  if (b.session?.snapshot) b.session.patch({}); // booth() sets the Go ids after the first save
+  const session = new BoothSession({ backend: go.backend, storage: b.storage, templates: () => [template], initial: readSaved(b.storage) });
+  return { session, go, step: () => session.snapshot?.status };
+}
+
+const paidAt = '2026-12-11T09:55:00.000Z';
+
+test.each<[SessionState, Partial<SessionSnapshot>]>([
+  ['REGISTRATION', {}],
+  ['SELECT_PRINT', {}],
+  ['PAYMENT_FAILED', {}],
+  ['PAYMENT_SUCCESS', { paidAt }],
+  ['FRAME_SELECTION', { paidAt }],
+  ['READY', { paidAt }],
+  ['REVIEW', { paidAt, ...shot }],
+  ['PHOTO_SELECTION', { paidAt, ...shot }],
+  ['EDITING', { paidAt, ...toPrint }],
+  ['FINAL_PREVIEW', { paidAt, ...toPrint }],
+  ['QR_READY', { paidAt, gallery: { url: 'https://drive/go-1', expiresAt: '2026-12-12T10:00:00.000Z' } }],
+])('a restart in %s stays there', async (status, extra) => {
+  const r = restart(booth(status, extra));
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect(r.step()).toBe(status);
+  expect(r.session.goId).toBe('go-1');
+  expect(r.go.calls).toEqual([]);
+});
+
+test('a restart in Registrasi after payment carries on from Lunas', async () => {
+  const r = restart(booth('REGISTRATION', { paidAt }));
+
+  expect(r.step()).toBe('PAYMENT_SUCCESS');
+});
+
+test('a restart while the QR waits to be paid keeps it and goes on polling', async () => {
+  const b = booth('WAITING_PAYMENT', { payment: pending() });
+  const r = restart(b);
+  r.go.payment = [{ paid: true, status: 'paid' }];
+
+  await vi.advanceTimersByTimeAsync(3000);
+
+  expect(r.go.of('paymentStatus')).toEqual([['paymentStatus', 'o-1']]);
+  expect(r.step()).toBe('PAYMENT_SUCCESS');
+});
+
+test.each<SessionState>(['ROBOT_MOVING', 'POSE_GUIDANCE', 'COUNTDOWN', 'CAPTURING', 'CAPTURE_SUCCESS', 'ANGLE_COMPLETE'])(
+  'a restart in Memotret (%s) goes back to Siap',
+  (status) => {
+    expect(restart(booth(status, { paidAt })).step()).toBe('READY');
+  },
+);
+
+test('a restart in Retake goes back to Review and turns the robot off', () => {
+  const r = restart(booth('RETAKE', { paidAt, ...shot, retakenAngles: [1] }));
+
+  expect(r.step()).toBe('REVIEW');
+  expect(r.session.snapshot?.retakenAngles).toEqual([1]);
+  expect(r.go.of('robotOff')).toHaveLength(1);
+});
+
+test.each<SessionState>(['FINISHED', 'ERROR', 'CANCELLED'])('a restart in %s opens Welcome with nothing saved', (status) => {
+  const b = booth(status, { paidAt });
+  const r = restart(b);
+
+  expect(r.session.snapshot).toBeNull();
+  expect(r.session.goId).toBeNull();
+  expect(readSaved(b.storage)).toBeNull();
+  expect(r.go.calls).toEqual([]);
+});
+
+/* ---- snapshot lama */
+
+/** A snapshot saved by an older booth under a Langkah name this one no longer has. */
+function savedAs(status: string, extra: Partial<SessionSnapshot> = {}) {
+  const b = booth('REVIEW', extra);
+  b.session.patch({});
+  const raw = JSON.parse(b.storage.getItem('pb.glambot')!);
+  raw.snap.status = status;
+  b.storage.setItem('pb.glambot', JSON.stringify(raw));
+  return { storage: b.storage };
+}
+
+const oldPrint = { jobId: '', status: 'PRINTING' as const, progress: 30, copies: 1, error: null, userMessage: null };
+
+test('an old RENDERING snapshot is Menyusun hasil before the strip reached Go: back to Pratinjau', () => {
+  const r = restart(savedAs('RENDERING', { paidAt, ...toPrint, print: { ...oldPrint, status: 'RENDERING' } }));
+
+  expect(r.step()).toBe('FINAL_PREVIEW');
+  expect(r.go.of('print')).toEqual([]);
+});
+
+test.each(['PRINTING', 'PRINT_SUCCESS', 'PRINT_FAILED'])('an old %s snapshot already sent the strip: the QR opens, nothing is printed', async (old) => {
+  const r = restart(savedAs(old, { paidAt, ...toPrint, print: oldPrint }));
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect(r.step()).toBe('QR_READY');
+  expect(r.session.snapshot?.gallery).toMatchObject({ url: 'https://drive/go-1' });
+  expect(r.go.of('print')).toEqual([]);
+});
+
+test('an old SESSION_COMPLETE snapshot opens Review', () => {
+  expect(restart(savedAs('SESSION_COMPLETE', { paidAt, ...shot })).step()).toBe('REVIEW');
+});
+
+test('an unknown Langkah of a paid visit goes back to Pilih frame', () => {
+  const r = restart(savedAs('SOMETHING_NEW', { paidAt, ...shot }));
+
+  expect(r.step()).toBe('FRAME_SELECTION');
+  expect(r.session.goId).toBe('go-1');
+});
+
+test('an unknown Langkah of an unpaid visit opens Welcome and expires its Go session', () => {
+  const b = savedAs('SOMETHING_NEW');
+  const r = restart(b);
+
+  expect(r.session.snapshot).toBeNull();
+  expect(readSaved(b.storage)).toBeNull();
+  expect(r.go.calls).toEqual([['expire', 'go-1']]);
+});
+
+/* ---- satu kunci */
+
+test('boot drops the pb.session key the Node server left behind; only pb.glambot is written', async () => {
+  const storage = memoryStorage();
+  storage.setItem('pb.session', JSON.stringify({ id: 's-1', token: 't' }));
+  const session = new BoothSession({ backend: fakeGo().backend, storage, templates: () => [template] });
+
+  session.start(snapshot('SELECT_PRINT'));
+  await session.dispatch({ type: 'cancel' });
+
+  expect([...storage.m.keys()]).toEqual(['pb.glambot']);
+});

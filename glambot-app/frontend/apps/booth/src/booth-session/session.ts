@@ -1,6 +1,6 @@
 import { isTerminal, type PhotoTemplate, type RegistrationDTO, type SessionSnapshot } from '@photobooth/shared';
 
-import { decide, restartOf, type BoothEvent, type Decision, type Effect, type PendingRegistration } from './steps';
+import { decide, fromOldNames, restartOf, type BoothEvent, type Decision, type Effect, type PendingRegistration } from './steps';
 
 /** Go backend, as far as the Langkah table needs it. */
 export interface BackendPort {
@@ -10,7 +10,7 @@ export interface BackendPort {
   startShooting(goId: string): void;
   /** Rejects with an error carrying `userMessage` when the robot stays unavailable. */
   enableRobot(only: number[]): Promise<void>;
-  /** Never rejects. */
+  /** Never rejects; resolves once Go has answered (fire and forget where nothing waits on it). */
   disableRobot(): Promise<void>;
   /** Pull the photos Go has for this session into the snapshot; never rejects. */
   collectPhotos(): Promise<void>;
@@ -59,11 +59,12 @@ export interface Saved {
 export type Outcome = Decision['kind'];
 
 export const STORE_KEY = 'pb.glambot';
+const OLD_STORE_KEY = 'pb.session';
 
 export function readSaved(storage: KeyValueStorage): Saved | null {
   try {
     const saved = JSON.parse(storage.getItem(STORE_KEY) || 'null') as Saved | null;
-    return saved?.snap ? saved : null;
+    return saved?.snap ? { ...saved, snap: fromOldNames(saved.snap) } : null;
   } catch {
     return null;
   }
@@ -98,13 +99,23 @@ export class BoothSession {
   private listeners = new Set<(s: SessionSnapshot) => void>();
 
   constructor(private readonly opts: Options) {
+    try {
+      // Left by the Node server: pb.glambot is the only key now.
+      opts.storage.removeItem(OLD_STORE_KEY);
+    } catch {
+      /* ignore */
+    }
     if (opts.initial) {
       this.snapshot = opts.initial.snap;
       this.goId = opts.initial.goId;
       this.orderId = opts.initial.orderId;
       this.pendingRegistration = opts.initial.pendingRegistration ?? null;
       const t = restartOf(this.snapshot);
-      if (t) {
+      if (t?.to === 'WELCOME') {
+        const goId = this.goId;
+        for (const fx of t.after ?? []) void this.effect(fx, goId);
+        this.clear();
+      } else if (t) {
         this.patch({ ...t.patch, status: t.to });
         for (const fx of t.after ?? []) void this.effect(fx);
       }
@@ -213,6 +224,8 @@ export class BoothSession {
         return this.render(fx.template);
       case 'galleryLinks':
         return this.galleryLinks(goId);
+      case 'disableRobot':
+        return backend.disableRobot();
     }
   }
 
