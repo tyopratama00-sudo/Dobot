@@ -732,6 +732,19 @@ test('skipping the rest of the poses stays in Memotret until the robot is off an
   expect(b.step()).toBe('REVIEW');
 });
 
+test('a visit left while the robot may be moving turns the robot off; one left elsewhere does not', () => {
+  for (const step of ['READY', 'ROBOT_MOVING', 'COUNTDOWN', 'ANGLE_COMPLETE', 'RETAKE'] as const) {
+    const b = booth(step, { ...shot, paidAt: '2026-12-11T10:00:00Z' });
+    b.session.clear();
+    expect(b.go.of('robotOff')).toHaveLength(1);
+  }
+  for (const step of ['FRAME_SELECTION', 'REVIEW', 'SESSION_COMPLETE', 'QR_READY'] as const) {
+    const b = booth(step, { ...shot, paidAt: '2026-12-11T10:00:00Z' });
+    b.session.clear();
+    expect(b.go.of('robotOff')).toEqual([]);
+  }
+});
+
 test('skipping outside the capture Langkah does nothing', async () => {
   const b = booth('REVIEW', shot);
 

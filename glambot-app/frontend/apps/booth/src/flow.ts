@@ -2,7 +2,6 @@ import {
   activePhotos,
   applyEditOp,
   randomPick,
-  CAPTURE_STATES,
   chooseForAngle,
   clampQuantity,
   defaultEdit,
@@ -19,7 +18,7 @@ import {
   type SessionState,
 } from '@photobooth/shared';
 import { ModeSync } from './booth-session/mode-sync';
-import type { CustomerEvent } from './booth-session/steps';
+import { robotOn, type CustomerEvent } from './booth-session/steps';
 import { api, ApiError, NetworkError, newRequestId, onConfigOutdated, onConnectivity, type TimeoutCommand } from './api/client';
 import { CALL_STAFF, customerMessage, NO_PHOTOS_PROBLEM } from './customer-error';
 import { getCamera, cameraInstance } from './camera/service';
@@ -172,9 +171,9 @@ export function applySnapshot(next: SessionSnapshot, recovering = false) {
 }
 
 function onEnterState(prevStatus: SessionState | null, next: SessionSnapshot, patch: Partial<BoothState>, recovering: boolean) {
-  const s = get();
-  // The robot never came on for the retake: stop watching it, so the next retake can start.
-  if (prevStatus === 'RETAKE' && next.status === 'REVIEW' && next.notice) {
+  // Out of the Langkah where the robot runs (e.g. it never came on for a retake): stop watching it,
+  // so the next retake can start.
+  if (prevStatus && robotOn(prevStatus) && !robotOn(next.status)) {
     tok++;
     captureRunning = false;
   }
@@ -237,10 +236,6 @@ function onEnterState(prevStatus: SessionState | null, next: SessionSnapshot, pa
     default:
       break;
   }
-  // A restart in the middle of the capture phase: re-synchronise with the server.
-  if (recovering && CAPTURE_STATES.has(next.status) && !['READY', 'RETAKE'].includes(next.status)) void sendResilient({ type: 'resume' });
-  if (recovering && next.status === 'SESSION_COMPLETE') void sendResilient({ type: 'resume' });
-  void s;
 }
 
 /* ------------------------------------------------------------------ commands */

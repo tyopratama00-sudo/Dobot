@@ -1,6 +1,6 @@
 import { isTerminal, type PhotoTemplate, type RegistrationDTO, type SessionSnapshot } from '@photobooth/shared';
 
-import { decide, fromOldNames, restartOf, switchModeAllowed, timeoutOf, type BoothEvent, type CustomerEvent, type Decision, type Effect, type PendingRegistration } from './steps';
+import { decide, fromOldNames, restartOf, robotOn, switchModeAllowed, timeoutOf, type BoothEvent, type CustomerEvent, type Decision, type Effect, type PendingRegistration } from './steps';
 
 /** Go backend, as far as the Langkah table needs it. */
 export interface BackendPort {
@@ -147,7 +147,9 @@ export class BoothSession {
     return () => this.listeners.delete(l);
   }
 
+  /** The visit is over; left while the robot may be moving, the robot is turned off. */
   clear() {
+    if (this.snapshot && robotOn(this.snapshot.status)) void this.opts.backend.disableRobot();
     this.stopPayment();
     this.snapshot = null;
     this.goId = null;

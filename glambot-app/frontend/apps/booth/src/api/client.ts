@@ -1,5 +1,4 @@
 import {
-  CAPTURE_STATES,
   DEFAULT_ANGLES,
   DEFAULT_SETTINGS,
   DEFAULT_TEMPLATES,
@@ -630,7 +629,6 @@ class Api {
   }
 
   clear() {
-    if (this.snap && CAPTURE_STATES.has(this.snap.status)) void go('POST', '/api/robot/disable').catch(() => undefined);
     if (this.snap && UNPAID.includes(this.snap.status)) this.expireGo();
     this.token = null;
     this.sessionId = null;

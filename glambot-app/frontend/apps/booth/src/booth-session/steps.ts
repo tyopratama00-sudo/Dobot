@@ -122,6 +122,8 @@ interface Row {
   switchMode?: true;
   /** Not paid yet: the payment timer runs, and the error screen may reset at once. */
   unpaid?: true;
+  /** The robot may be moving: a visit left here turns it off, and the booth watches it. */
+  robot?: true;
   /** Saat timeout: the button the quiet customer is taken to press, or a Transition when there is none; none ignores it. */
   timeout?: (s: SessionSnapshot, ctx: StepContext) => CustomerEvent | Transition;
 }
@@ -193,7 +195,7 @@ const anglesSkipped: Handler<'angles_skipped'> = (s) => ({ to: 'REVIEW', patch: 
 const skipAngles: Handler<'skip_angles'> = (s) => ({ to: s.status, after: [{ type: 'skipAngles' }] });
 
 /** Every capture Langkah: skipping the rest of the poses opens Review. */
-const capture = (row: Partial<Row> = {}): Row => ({ screen: 'session', ...row, on: { ...row.on, skip_angles: skipAngles, angles_skipped: anglesSkipped } });
+const capture = (row: Partial<Row> = {}): Row => ({ screen: 'session', ...row, robot: true, on: { ...row.on, skip_angles: skipAngles, angles_skipped: anglesSkipped } });
 
 const toReady = (): Transition => ({ to: 'READY' });
 /**
@@ -385,6 +387,11 @@ export function switchModeAllowed(step: BoothStep | undefined): boolean {
   return step === undefined || TABLE[step]?.switchMode === true;
 }
 
+/** The robot may be moving in this Langkah (Memotret, Retake). */
+export function robotOn(step: BoothStep): boolean {
+  return TABLE[step]?.robot === true;
+}
+
 /** The visit has not been paid for yet. */
 export function isUnpaid(step: BoothStep): boolean {
   return TABLE[step]?.unpaid === true;
@@ -406,12 +413,9 @@ export function restartOf(s: SessionSnapshot): Transition | null {
 }
 
 /** Langkah names of an older booth, as saved in `pb.glambot`. Before Menyusun hasil was one Langkah: from PRINTING on, Go already had the strip. */
-const OLD_NAMES: Record<string, (s: SessionSnapshot) => SessionSnapshot> = {
-  RENDERING: (s) => ({ ...s, status: 'COMPOSING', print: s.print && { ...s.print, stripSent: false } }),
-  PRINTING: (s) => ({ ...s, status: 'COMPOSING', print: s.print && { ...s.print, stripSent: true } }),
-  PRINT_SUCCESS: (s) => ({ ...s, status: 'COMPOSING', print: s.print && { ...s.print, stripSent: true } }),
-  PRINT_FAILED: (s) => ({ ...s, status: 'COMPOSING', print: s.print && { ...s.print, stripSent: true } }),
-};
+const composing = (stripSent: boolean) => (s: SessionSnapshot): SessionSnapshot => ({ ...s, status: 'COMPOSING', print: s.print && { ...s.print, stripSent } });
+const strip = composing(true);
+const OLD_NAMES: Record<string, (s: SessionSnapshot) => SessionSnapshot> = { RENDERING: composing(false), PRINTING: strip, PRINT_SUCCESS: strip, PRINT_FAILED: strip };
 
 /** A saved snapshot under the names of this booth (loader, once). */
 export function fromOldNames(s: SessionSnapshot): SessionSnapshot {
