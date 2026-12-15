@@ -18,7 +18,7 @@ import {
   type SessionSnapshot,
   type SessionState,
 } from '@photobooth/shared';
-import { api, ApiError, NetworkError, newRequestId, onConfigOutdated, onConnectivity } from './api/client';
+import { api, ApiError, NetworkError, newRequestId, onConfigOutdated, onConnectivity, type TimeoutCommand } from './api/client';
 import { CALL_STAFF, customerMessage, NO_PHOTOS_PROBLEM } from './customer-error';
 import { getCamera, cameraInstance } from './camera/service';
 import { robot } from './robot/floating';
@@ -27,7 +27,6 @@ import { photoPose } from './capture-pose';
 import { modeChanged, qtyAfterModeSwitch } from './payment-mode';
 import { MAX_STICKERS, type Sticker } from './stickers';
 import { currentScreen, currentTemplate, flatPhotos, get, plan, scaleMs, set, type BoothState } from './store';
-import { timeoutAction } from './timeout-flow';
 
 /** How often the booth checks whether admin switched between free and paid mode. */
 export const MODE_POLL_MS = 3000;
@@ -223,6 +222,8 @@ function onEnterState(prevStatus: SessionState | null, next: SessionSnapshot, pa
       break;
     case 'CANCELLED':
     case 'EXPIRED':
+    // Welcome: Selesai or Error left alone (their timeout in the Langkah table).
+    case 'IDLE':
       setTimeout(resetToWelcome, 0);
       break;
     default:
@@ -237,7 +238,7 @@ function onEnterState(prevStatus: SessionState | null, next: SessionSnapshot, pa
 /* ------------------------------------------------------------------ commands */
 
 /** A command the Langkah table rejects comes back as the unchanged snapshot, not an error. */
-export async function send(cmd: SessionCommand, opts: { timeoutMs?: number; requestId?: string; retries?: number } = {}): Promise<SessionSnapshot | null> {
+export async function send(cmd: SessionCommand | TimeoutCommand, opts: { timeoutMs?: number; requestId?: string; retries?: number } = {}): Promise<SessionSnapshot | null> {
   const snap = await api.command(cmd, opts);
   applySnapshot(snap);
   return snap;
@@ -899,30 +900,17 @@ export function finish() {
   void guard('finish', () => send({ type: 'finish' }));
 }
 
-/** Timeout handling per screen (unpaid → cancel, paid → auto-complete, done → finish). */
+/** The page's time limit ran out: the Langkah table says what that means (saatTimeout). */
 export function onIdleTimeout() {
   const s = get();
   if (s.screenPreview) return;
-  const st = s.session?.status;
-  if (!st) return;
-  // Registrasi comes before the package: nothing is paid yet, so a timeout ends the visit too.
-  if (st === 'REGISTRATION' || st === 'SELECT_PRINT' || st === 'WAITING_PAYMENT' || st === 'PAYMENT_FAILED') return backFromPay();
-  switch (timeoutAction(st)) {
-    case 'choose-frame': return toFrames();
-    case 'confirm-frame': return confirmTemplate();
-    case 'auto-pick':
-      autoPick();
-      return confirmPicks();
-    case 'finish-edit': return editDone();
-    case 'confirm-output': return void guard('auto', () => send({ type: 'confirm' }));
-    case 'auto-complete':
-      return void guard('auto', async () => {
-        await flushEdits();
-        await send({ type: 'auto_complete' });
-      });
-    case 'finish': return finish();
-    case 'reset': return resetToWelcome();
-  }
+  // The client-side error page (no photos): like Error, a timeout goes back to Welcome.
+  if (s.clientError) return resetToWelcome();
+  if (!s.session) return;
+  void guard('timeout', async () => {
+    if (get().session?.status === 'EDITING') await flushEdits();
+    await send({ type: 'timeout' });
+  });
 }
 
 /** prototype init(); go('welcome') */

@@ -745,6 +745,131 @@ test('a free session paid straight away is not outdated', async () => {
   expect(b.go.of('configOutdated')).toEqual([]);
 });
 
+/* ---- timeout dan layar */
+
+test('a customer who has not paid and goes quiet is cancelled, and the Go session expires', async () => {
+  for (const step of ['SELECT_PRINT', 'WAITING_PAYMENT', 'PAYMENT_FAILED'] as const) {
+    const b = booth(step, { payment: step === 'SELECT_PRINT' ? null : pending() });
+
+    expect((await b.session.dispatch({ type: 'timeout' })).outcome).toBe('changed');
+    expect(b.step()).toBe('CANCELLED');
+    expect(b.go.calls).toEqual([['expire', 'go-1']]);
+    expect(screenOf(b.session.snapshot!)).toBe('welcome');
+  }
+});
+
+test('a Registrasi left alone ends the visit and expires the Go session', async () => {
+  const b = booth('REGISTRATION');
+  b.session.pendingRegistration = { name: 'Rina', email: 'rina@gmail.com', whatsapp: '' };
+
+  await b.session.dispatch({ type: 'timeout' });
+
+  expect(b.step()).toBe('CANCELLED');
+  expect(b.go.calls).toEqual([['expire', 'go-1']]);
+  expect(b.session.pendingRegistration).toBeNull();
+});
+
+test('a quiet customer on Pilih frame gets the frame on screen and shooting starts', async () => {
+  const b = booth('FRAME_SELECTION', { paidAt: '2026-12-11T10:00:00Z', templateId: template.id });
+
+  await b.session.dispatch({ type: 'timeout' });
+
+  expect(b.step()).toBe('READY');
+  expect(b.session.snapshot?.templateId).toBe(template.id);
+  expect(b.go.calls).toEqual([['shooting', 'go-1']]);
+});
+
+test('a quiet customer on Pilih frame with no frame chosen yet gets the first one', async () => {
+  const b = booth('FRAME_SELECTION', { paidAt: '2026-12-11T10:00:00Z' });
+
+  await b.session.dispatch({ type: 'timeout' });
+
+  expect(b.step()).toBe('READY');
+  expect(b.session.snapshot?.templateId).toBe(template.id);
+});
+
+test('a quiet customer on Review moves on to Pilih foto', async () => {
+  const b = booth('REVIEW', shot);
+
+  await b.session.dispatch({ type: 'timeout' });
+
+  expect(b.step()).toBe('PHOTO_SELECTION');
+});
+
+test('a quiet customer on Pilih foto gets photos picked for the frame and goes to Edit', async () => {
+  const b = booth('PHOTO_SELECTION', { ...shot, templateId: template.id });
+
+  await b.session.dispatch({ type: 'timeout' });
+
+  expect(b.step()).toBe('EDITING');
+  const ids = b.session.snapshot!.slots.map((x) => x.photoId);
+  expect(ids).toHaveLength(template.photoCount);
+  expect(ids.every((id) => ['p0', 'p1', 'p2', 'p3'].includes(id))).toBe(true);
+});
+
+test('a quiet customer on Edit keeps the edits made so far and goes to Pratinjau', async () => {
+  const b = booth('EDITING', { ...shot, templateId: template.id, slots: [{ slotIndex: 0, photoId: 'p1', edit: zoomed }] });
+
+  await b.session.dispatch({ type: 'timeout' });
+
+  expect(b.step()).toBe('FINAL_PREVIEW');
+  expect(b.session.snapshot?.slots[0].edit.zoom).toBe(1.5);
+});
+
+test('a quiet customer on Pratinjau has the strip composed as if confirmed', async () => {
+  const b = booth('FINAL_PREVIEW', { ...shot, templateId: template.id });
+
+  await b.session.dispatch({ type: 'timeout' });
+
+  expect(b.step()).toBe('COMPOSING');
+  expect(b.go.of('compose')).toEqual([['compose', 'go-1', template.id]]);
+});
+
+test('the QR left alone finishes, and Selesai, Error and Batal left alone go back to Welcome', async () => {
+  const qr = booth('QR_READY');
+  await qr.session.dispatch({ type: 'timeout' });
+  expect(qr.step()).toBe('FINISHED');
+
+  for (const step of ['FINISHED', 'ERROR', 'CANCELLED'] as const) {
+    const b = booth(step);
+    expect((await b.session.dispatch({ type: 'timeout' })).outcome).toBe('changed');
+    expect(screenOf(b.session.snapshot!)).toBe('welcome');
+    expect(b.go.calls).toEqual([]);
+  }
+});
+
+test('Langkah without a timeout ignore it', async () => {
+  for (const step of ['PAYMENT_SUCCESS', 'READY', 'ROBOT_MOVING', 'RETAKE', 'COMPOSING'] as const) {
+    const b = booth(step, { ...shot, paidAt: '2026-12-11T10:00:00Z' });
+    expect((await b.session.dispatch({ type: 'timeout' })).outcome).toBe('rejected');
+    expect(b.step()).toBe(step);
+  }
+});
+
+test('each Langkah shows its screen', () => {
+  const screens: [SessionState, string][] = [
+    ['REGISTRATION', 'register'],
+    ['SELECT_PRINT', 'pay'],
+    ['WAITING_PAYMENT', 'pay'],
+    ['PAYMENT_FAILED', 'pay'],
+    ['PAYMENT_SUCCESS', 'pay'],
+    ['FRAME_SELECTION', 'tpl'],
+    ['READY', 'ready'],
+    ['ROBOT_MOVING', 'session'],
+    ['RETAKE', 'session'],
+    ['REVIEW', 'review'],
+    ['PHOTO_SELECTION', 'pick'],
+    ['EDITING', 'edit'],
+    ['FINAL_PREVIEW', 'final'],
+    ['COMPOSING', 'print'],
+    ['QR_READY', 'qr'],
+    ['FINISHED', 'thanks'],
+    ['ERROR', 'error'],
+    ['CANCELLED', 'welcome'],
+  ];
+  expect(screens.map(([s]) => [s, screenOf(snapshot(s))])).toEqual(screens);
+});
+
 /* ---- restart di setiap Langkah */
 
 /** The booth restarts: a new BoothSession loads what the previous one saved. */
