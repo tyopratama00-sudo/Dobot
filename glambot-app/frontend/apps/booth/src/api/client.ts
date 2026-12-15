@@ -18,7 +18,7 @@ import { composeFrame } from '../compose';
 import { customerFacingStatus, printProblem, SAVE_PROBLEM } from '../customer-error';
 // ponytail: stickers live only in the booth store (not the session snapshot), so a booth reload drops them; add to SlotDTO/session if needed.
 import { get } from '../store';
-import { BoothSession, readSaved, type BackendPort, type KeyValueStorage, type Saved } from '../booth-session/session';
+import { BoothSession, readSaved, type BackendPort, type KeyValueStorage } from '../booth-session/session';
 import { withEdits } from '../booth-session/steps';
 
 /**
@@ -274,6 +274,7 @@ const goBackend: BackendPort = {
     }
   },
   galleryLinks,
+  disableRobot: () => void go('POST', '/api/robot/disable').catch(() => undefined),
 };
 
 class Api {
@@ -309,26 +310,12 @@ class Api {
   }
 
   constructor() {
-    const saved = readSaved(browserStorage);
-    let initial: Saved | null = null;
-    if (saved) {
-      // Saved before Menyusun hasil was one Langkah: from PRINTING on, Go already had the strip.
-      const old = saved.snap.status as string;
-      if (['RENDERING', 'PRINTING', 'PRINT_SUCCESS', 'PRINT_FAILED'].includes(old))
-        saved.snap = { ...saved.snap, status: 'COMPOSING', print: saved.snap.print && { ...saved.snap.print, stripSent: old !== 'RENDERING' } };
-      const st = saved.snap.status;
-      // Restart mid-flow: capture re-observes the robot (Menyusun hasil: see its row in the Langkah table).
-      // A cut-off retake returns to Review (its chance is already spent).
-      // A paid REGISTRATION was saved by the booth before registration moved ahead of the
-      // package: that customer already paid, so carry on from the paid ticket.
-      const status: SessionState = st === 'REGISTRATION' && saved.snap.paidAt ? 'PAYMENT_SUCCESS' : st === 'RETAKE' || st === 'SESSION_COMPLETE' ? 'REVIEW' : CAPTURE_STATES.has(st) ? 'READY' : st;
-      initial = { ...saved, snap: { ...saved.snap, status } };
-      this.sessionId = saved.snap.id;
+    // Where a saved Langkah resumes is the table's saatRestart (BoothSession).
+    this.session = new BoothSession({ backend: goBackend, storage: browserStorage, templates: () => this.templates, initial: readSaved(browserStorage) });
+    if (this.session.snapshot) {
+      this.sessionId = this.session.snapshot.id;
       this.token = 'local';
     }
-    this.session = new BoothSession({ backend: goBackend, storage: browserStorage, templates: () => this.templates, initial });
-    if (initial?.snap.status === 'WAITING_PAYMENT') this.session.pollPayment();
-    if (saved?.snap.status === 'RETAKE') void go('POST', '/api/robot/disable').catch(() => undefined);
   }
 
   private emit(patch: Partial<SessionSnapshot>) {
