@@ -10,8 +10,10 @@ export interface BackendPort {
   startShooting(goId: string): void;
   /** Rejects with an error carrying `userMessage` when the robot stays unavailable. */
   enableRobot(only: number[]): Promise<void>;
-  /** Fire and forget. */
-  disableRobot(): void;
+  /** Never rejects; resolves once Go has answered (fire and forget where nothing waits on it). */
+  disableRobot(): Promise<void>;
+  /** Pull the photos Go has for this session into the snapshot; never rejects. */
+  collectPhotos(): Promise<void>;
   /** Rejects with an error carrying the HTTP `status` when the backend refuses it. */
   saveRegistration(goId: string, body: RegistrationDTO, timeoutMs?: number): Promise<RegistrationDTO>;
   /** Rejects with an error carrying the HTTP `status` (404: Go no longer knows the order). */
@@ -36,6 +38,9 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const PRINT_FAILED_HOLD_MS = 6500;
 /** And this long after a print that went out, before the QR. */
 const PRINTED_HOLD_MS = 2500;
+/** After the robot is told to stop, the shot in flight lands in storage within this. */
+const SHOT_IN_FLIGHT_MS = 1500;
+const ROBOT_UNAVAILABLE_MESSAGE = 'Robot belum siap. Coba lagi sebentar.';
 const GALLERY_LINK_TTL_MS = 864e5;
 const failure = (e: unknown) => ({ error: (e as Error).message, userMessage: (e as { userMessage?: string }).userMessage ?? null });
 
@@ -175,13 +180,7 @@ export class BoothSession {
     if (e.type === 'payment_created' && e.attempt !== this.paymentAttempt) return this.reject(e);
     // A request on its way may land as a QR the customer is about to scan.
     if (e.type === 'switch_mode' && this.paymentInFlight) return this.reject(e);
-    let d = decide(start, e, ctx);
-    if (d.kind === 'changed' && d.transition.before?.length) {
-      for (const fx of d.transition.before) await this.effect(fx);
-      // The visit may have ended or moved on while the effect ran.
-      if (!this.snapshot || this.snapshot.id !== start.id) return this.reject(e);
-      if (this.snapshot !== start) d = decide(this.snapshot, e, ctx);
-    }
+    const d = decide(start, e, ctx);
     if (d.kind === 'already') return { outcome: 'already', snapshot: this.snapshot };
     if (d.kind === 'rejected') return this.reject(e);
     const t = d.transition;
@@ -195,7 +194,9 @@ export class BoothSession {
       this.goId = t.go.goId;
       this.orderId = t.go.orderId;
     }
-    const snapshot = this.patch({ ...t.patch, status: t.to });
+    // A message of a failed effect stays only until the Langkah moves on.
+    const notice = start.notice && t.to !== start.status ? { notice: null } : {};
+    const snapshot = this.patch({ ...notice, ...t.patch, status: t.to });
     for (const fx of t.after ?? []) void this.effect(fx, goId);
     return { outcome: 'changed', snapshot };
   }
@@ -212,7 +213,9 @@ export class BoothSession {
       case 'flushRegistration':
         return this.flushRegistration();
       case 'enableRobot':
-        return backend.enableRobot(fx.only);
+        return this.enableRobot(fx.only);
+      case 'skipAngles':
+        return this.skipAngles();
       case 'startShooting':
         if (goId) backend.startShooting(goId);
         return;
@@ -336,6 +339,27 @@ export class BoothSession {
       }
     }
     await this.galleryReady(sessionId, links);
+  }
+
+  /** Robot on after the Langkah moved; if it stays unavailable, ROBOT_UNAVAILABLE takes the customer back. */
+  private async enableRobot(only: number[]) {
+    const sessionId = this.snapshot!.id;
+    try {
+      await this.opts.backend.enableRobot(only);
+    } catch (e) {
+      console.warn('[robot] unavailable:', (e as Error).message);
+      await this.dispatch({ type: 'robot_unavailable', sessionId, userMessage: (e as { userMessage?: string }).userMessage ?? ROBOT_UNAVAILABLE_MESSAGE });
+    }
+  }
+
+  /** Lewati sudut: robot off, the shot in flight collected, then Review. */
+  private async skipAngles() {
+    const sessionId = this.snapshot!.id;
+    await this.opts.backend.disableRobot();
+    await sleep(SHOT_IN_FLIGHT_MS);
+    if (this.snapshot?.id !== sessionId) return;
+    await this.opts.backend.collectPhotos();
+    await this.dispatch({ type: 'angles_skipped', sessionId });
   }
 
   /** QR target of a strip Go already has (a restart after it was sent): no compose, no print. */

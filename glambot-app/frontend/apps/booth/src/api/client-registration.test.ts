@@ -102,7 +102,7 @@ test('Lanjut opens the package screen without sending anything before payment', 
   expect(backend.registrations).toEqual([]);
 });
 
-test('once paid, the registration is saved on the paid backend session before frame selection', async () => {
+test('once paid, frame selection opens and the registration is saved on the paid backend session', async () => {
   const backend = booth({});
   const api = await registeredAndPaid(false, '');
   expect(backend.registrations).toEqual([]);
@@ -110,7 +110,7 @@ test('once paid, the registration is saved on the paid backend session before fr
   const s = await api.command({ type: 'begin' });
 
   expect(s.status).toBe('FRAME_SELECTION');
-  expect(s.registration).toEqual({ name: 'Rina', email: 'rina@gmail.com', whatsapp: '' });
+  await vi.waitFor(async () => expect((await api.getSession()).registration).toEqual({ name: 'Rina', email: 'rina@gmail.com', whatsapp: '' }));
   expect(backend.registrations).toEqual([{ url: '/api/session/go-1/registration', body: { name: 'Rina', email: 'rina@gmail.com', whatsapp: '' } }]);
 });
 
@@ -131,10 +131,10 @@ test('the WhatsApp number goes to the backend and the stored form comes back', a
     return json({ session_id: 'go-1', ...body, whatsapp: '6281234567890', registered_at: new Date().toISOString() });
   });
 
-  const s = await api.command({ type: 'begin' });
+  await api.command({ type: 'begin' });
 
   expect(backend.registrations[0].body).toEqual({ name: 'Rina', email: 'rina@gmail.com', whatsapp: '0812-3456-7890' });
-  expect(s.registration).toEqual({ name: 'Rina', email: 'rina@gmail.com', whatsapp: '6281234567890' });
+  await vi.waitFor(async () => expect((await api.getSession()).registration).toEqual({ name: 'Rina', email: 'rina@gmail.com', whatsapp: '6281234567890' }));
 });
 
 test('a registration the backend refuses after payment does not block the paid session', async () => {

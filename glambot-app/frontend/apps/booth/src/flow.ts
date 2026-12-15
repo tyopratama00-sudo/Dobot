@@ -166,10 +166,17 @@ export function applySnapshot(next: SessionSnapshot, recovering = false) {
   const patch: Partial<BoothState> = { session: next };
   if (!prev || prev.status !== next.status || recovering) onEnterState(prev?.status ?? null, next, patch, recovering);
   set(patch);
+  // An effect failed after the Langkah moved (e.g. ROBOT_UNAVAILABLE on a retake).
+  if (next.notice && next.notice !== prev?.notice && !recovering) tellCustomer(next.notice);
 }
 
 function onEnterState(prevStatus: SessionState | null, next: SessionSnapshot, patch: Partial<BoothState>, recovering: boolean) {
   const s = get();
+  // The robot never came on for the retake: stop watching it, so the next retake can start.
+  if (prevStatus === 'RETAKE' && next.status === 'REVIEW' && next.notice) {
+    tok++;
+    captureRunning = false;
+  }
   switch (next.status) {
     case 'SELECT_PRINT':
     case 'WAITING_PAYMENT':
@@ -267,14 +274,18 @@ async function guard(name: string, fn: () => Promise<unknown>) {
   } catch (e) {
     if (isAbort(e)) return;
     console.warn(`[booth] ${name} failed:`, e);
-    const msg = customerMessage(e);
-    robot.say(msg, 2600);
-    voice('err_general');
-    set({ notice: msg });
-    setTimeout(() => get().notice === msg && set({ notice: null }), 4000);
+    tellCustomer(customerMessage(e));
   } finally {
     set({ busy: null });
   }
+}
+
+/** Say it, and show it for 4 s. */
+function tellCustomer(msg: string) {
+  robot.say(msg, 2600);
+  voice('err_general');
+  set({ notice: msg });
+  setTimeout(() => get().notice === msg && set({ notice: null }), 4000);
 }
 
 /* ------------------------------------------------------------------ welcome & payment */
