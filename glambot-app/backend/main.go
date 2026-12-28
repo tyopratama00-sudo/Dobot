@@ -52,9 +52,12 @@ func main() {
 		log.Printf("💳 Midtrans aktif [%s]", config.App.MidtransEnv)
 	}
 
-	// ─── 4.5. Init Camera System (Canon via digiCamControl) ──────────────────
+	// ─── 4.5. Init Camera System (pilihan admin: digicam / webcam) ──────────
+	src := handlers.LoadCameraSource()
 	if status, _ := services.CheckCamera(); status.Connected {
-		log.Printf("📷 Camera: %s", status.CameraName)
+		log.Printf("📷 Camera (%s): %s", src, status.CameraName)
+	} else if src == services.CameraWebcam {
+		log.Printf("⚠️  Webcam tidak terdeteksi (cek pane webcam / WEBCAM_INDEX)")
 	} else {
 		log.Printf("⚠️  Canon camera tidak terdeteksi (cek digiCamControl)")
 	}

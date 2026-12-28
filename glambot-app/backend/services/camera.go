@@ -12,6 +12,7 @@ import (
 	"photobooth/config"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -23,35 +24,67 @@ var liveFrameState = struct {
 	set  bool
 }{}
 
-// URL digiCam di-cache (sync.Once) karena dipakai di hot path liveview/burst/
-// capture; Config.App di-set sekali saat startup jadi cache selalu valid.
-var (
-	digiCamURLOnce sync.Once
-	digiCamBase    string
-	digiCamRoot    string
+// Kamera foto yang dipilih admin. Keduanya bicara API HTTP yang sama:
+// digiCamControl untuk Canon, tools/webcam_digicam.py untuk webcam.
+const (
+	CameraDigicam = "digicam"
+	CameraWebcam  = "webcam"
 )
 
-func ensureDigiCamURLs() {
-	digiCamURLOnce.Do(func() {
-		base := "http://localhost:5513/api"
+var cameraSource atomic.Value // string
+
+// SetCameraSource mengganti kamera foto; nilai tak dikenal = digicam.
+func SetCameraSource(src string) {
+	if src != CameraWebcam {
+		src = CameraDigicam
+	}
+	cameraSource.Store(src)
+}
+
+// CameraSource: kamera foto yang sedang dipakai (default digicam).
+func CameraSource() string {
+	if s, ok := cameraSource.Load().(string); ok {
+		return s
+	}
+	return CameraDigicam
+}
+
+type cameraURLs struct{ base, root string }
+
+// URL tiap sumber di-cache (sync.Once) karena dipakai di hot path liveview/
+// burst/capture; Config.App di-set sekali saat startup jadi cache selalu valid.
+var (
+	cameraURLOnce sync.Once
+	cameraURLMap  map[string]cameraURLs
+)
+
+func splitCameraURL(raw, def string) cameraURLs {
+	base := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if base == "" {
+		base = def
+	}
+	if strings.HasSuffix(strings.ToLower(base), "/api") {
+		return cameraURLs{base, strings.TrimSpace(base[:len(base)-4])}
+	}
+	return cameraURLs{base, base}
+}
+
+func currentCameraURLs() cameraURLs {
+	cameraURLOnce.Do(func() {
+		var digicam, webcam string
 		if config.App != nil {
-			b := strings.TrimSpace(config.App.DigiCamBaseURL)
-			if b != "" {
-				base = strings.TrimRight(b, "/")
-			}
+			digicam, webcam = config.App.DigiCamBaseURL, config.App.WebcamBaseURL
 		}
-		digiCamBase = base
-		if strings.HasSuffix(strings.ToLower(base), "/api") {
-			digiCamRoot = strings.TrimSpace(base[:len(base)-4])
-		} else {
-			digiCamRoot = base
+		cameraURLMap = map[string]cameraURLs{
+			CameraDigicam: splitCameraURL(digicam, "http://localhost:5513/api"),
+			CameraWebcam:  splitCameraURL(webcam, "http://localhost:5514/api"),
 		}
 	})
+	return cameraURLMap[CameraSource()]
 }
 
 func digiCamBaseURL() string {
-	ensureDigiCamURLs()
-	return digiCamBase
+	return currentCameraURLs().base
 }
 
 func digiCamGet(path string) (*http.Response, error) {
@@ -59,8 +92,7 @@ func digiCamGet(path string) (*http.Response, error) {
 }
 
 func digiCamRootURL() string {
-	ensureDigiCamURLs()
-	return digiCamRoot
+	return currentCameraURLs().root
 }
 
 func digiCamTryCommand(urls []string) error {
@@ -183,13 +215,21 @@ func getLastLiveFrameHash() ([16]byte, bool) {
 type CameraStatus struct {
 	Connected  bool   `json:"connected"`
 	CameraName string `json:"camera_name"`
-	CameraType string `json:"camera_type"` // selalu "canon"
+	CameraType string `json:"camera_type"` // "canon" atau "webcam"
+}
+
+// cameraKind: camera_type dan nama default kamera foto yang sedang dipilih.
+func cameraKind() (kind, name string) {
+	if CameraSource() == CameraWebcam {
+		return "webcam", "Webcam"
+	}
+	return "canon", "Canon Camera"
 }
 
 // probeCanon ambil nama kamera + frame liveview dari digiCamControl (dipakai
 // CheckCamera & DetectCanonCamera). err/frame kosong = Canon tidak valid.
 func probeCanon() (cameraName string, frame []byte, err error) {
-	cameraName = "Canon Camera"
+	_, cameraName = cameraKind()
 
 	if resp, e := digiCamGet("/camera"); e == nil {
 		if resp.StatusCode == http.StatusOK {
@@ -214,30 +254,31 @@ func probeCanon() (cameraName string, frame []byte, err error) {
 	return cameraName, frame, err
 }
 
-// CheckCamera cek apakah kamera Canon terhubung ke digiCamControl (probe
-// liveview). Canon-only: kalau tidak ada frame valid, Connected=false (tidak
-// ada lagi fallback builtin/webcam laptop).
+// CheckCamera cek apakah kamera foto yang dipilih admin mengirim frame liveview.
+// Tanpa frame valid, Connected=false (tidak ada fallback ke sumber lain).
 func CheckCamera() (*CameraStatus, error) {
+	kind, defName := cameraKind()
 	cameraName, frame, err := probeCanon()
 	if err == nil && len(frame) > 0 {
-		log.Printf("📷 Canon Camera Detected: %s", cameraName)
+		log.Printf("📷 Camera Detected (%s): %s", kind, cameraName)
 		return &CameraStatus{
 			Connected:  true,
 			CameraName: cameraName,
-			CameraType: "canon",
+			CameraType: kind,
 		}, nil
 	}
 
 	return &CameraStatus{
 		Connected:  false,
-		CameraName: "Canon Camera",
-		CameraType: "canon",
+		CameraName: defName,
+		CameraType: kind,
 	}, nil
 }
 
-// DetectCanonCamera dipakai halaman monitoring admin: "Online" berarti Canon
-// fisik mengirim frame JPEG valid. Identik CheckCamera, dipisah demi kejelasan.
+// DetectCanonCamera dipakai halaman monitoring admin: "Online" berarti kamera
+// foto yang dipilih (Canon atau webcam) mengirim frame JPEG valid. Identik CheckCamera, dipisah demi kejelasan.
 func DetectCanonCamera() (*CameraStatus, error) {
+	kind, _ := cameraKind()
 	cameraName, frame, err := probeCanon()
 	if err != nil {
 		return nil, fmt.Errorf("canon tidak terdeteksi: %w", err)
@@ -249,7 +290,7 @@ func DetectCanonCamera() (*CameraStatus, error) {
 	return &CameraStatus{
 		Connected:  true,
 		CameraName: cameraName,
-		CameraType: "canon",
+		CameraType: kind,
 	}, nil
 }
 
@@ -267,6 +308,10 @@ func triggerCanonCapture(sessionID string) (string, error) {
 	sessionDir := filepath.Join(config.App.StoragePath, "sessions", sessionID, "raw")
 	if err := os.MkdirAll(sessionDir, 0755); err != nil {
 		return "", fmt.Errorf("gagal buat direktori: %w", err)
+	}
+
+	if CameraSource() == CameraWebcam {
+		return captureWebcamPhoto(sessionDir)
 	}
 
 	root := digiCamRootURL()
@@ -306,7 +351,7 @@ func triggerCanonCapture(sessionID string) (string, error) {
 		} else {
 			log.Printf("⚠️  file full-res tidak muncul di %s (%v) — fallback frame liveview (resolusi rendah)", captureDir, err)
 		}
-	} else {
+	} else if CameraSource() == CameraDigicam {
 		log.Printf("⚠️  DIGICAM_CAPTURE_DIR belum diset — foto memakai frame liveview (resolusi rendah). Set folder simpan digiCamControl ke env ini untuk hasil full DSLR.")
 	}
 
@@ -324,10 +369,26 @@ func triggerCanonCapture(sessionID string) (string, error) {
 	return downloadLastCaptured(sessionID, sessionDir)
 }
 
+// captureWebcamPhoto mengambil foto resolusi penuh dari service webcam
+// (/capture.jpg: resolusi tertinggi webcam, frame sesudah permintaan), bukan
+// frame liveview yang sudah diperkecil untuk layar.
+func captureWebcamPhoto(sessionDir string) (string, error) {
+	root := digiCamRootURL()
+	nonce := fmt.Sprintf("%d", time.Now().UnixNano())
+	photo, err := digiCamReadFirstAvailable([]string{
+		root + "/capture.jpg?_ts=" + nonce,
+	})
+	if err != nil {
+		return "", fmt.Errorf("gagal ambil foto webcam: %w", err)
+	}
+	return saveCaptureFrame(sessionDir, photo)
+}
+
 // digiCamCaptureDir mengembalikan folder tempat digiCamControl menyimpan hasil
-// jepretan full-res ke PC (dari env DIGICAM_CAPTURE_DIR). Kosong = tidak diset.
+// jepretan full-res ke PC (dari env DIGICAM_CAPTURE_DIR). Kosong = tidak diset,
+// atau kamera webcam: foto webcam adalah frame liveview-nya sendiri.
 func digiCamCaptureDir() string {
-	if config.App == nil {
+	if config.App == nil || CameraSource() == CameraWebcam {
 		return ""
 	}
 	return strings.TrimSpace(config.App.DigiCamCaptureDir)

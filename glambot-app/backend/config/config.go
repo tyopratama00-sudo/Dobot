@@ -26,6 +26,7 @@ type Config struct {
 	StoragePath          string
 	DigiCamBaseURL       string
 	DigiCamCaptureDir    string
+	WebcamBaseURL        string
 	PaymentExpiryMins    int
 	SessionExpiryHours   int
 	CleanupIntervalHours int
@@ -79,6 +80,7 @@ func Load() {
 		StoragePath:          getEnv("STORAGE_PATH", "./storage"),
 		DigiCamBaseURL:       getEnv("DIGICAM_BASE_URL", "http://localhost:5513/api"),
 		DigiCamCaptureDir:    getEnv("DIGICAM_CAPTURE_DIR", ""),
+		WebcamBaseURL:        getEnv("WEBCAM_BASE_URL", "http://localhost:5514/api"),
 		PaymentExpiryMins:    getEnvInt("PAYMENT_EXPIRY_MINS", 2),
 		SessionExpiryHours:   getEnvInt("SESSION_EXPIRY_HOURS", 72),
 		CleanupIntervalHours: getEnvInt("CLEANUP_INTERVAL_HOURS", 24),

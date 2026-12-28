@@ -69,6 +69,7 @@ export function Settings() {
       <EmailSection />
       <RegistrationSection />
       <KeyboardSection />
+      <CameraSection />
       <Section
         title="Robot"
         hint="Langsung dikirim ke service dobot (tanpa restart). Turunkan kecepatan kalau gerak robot terlalu kasar."
@@ -211,6 +212,46 @@ function KeyboardSection() {
         <input type="checkbox" checked={on} disabled={!settings || saving} onChange={(e) => void toggle(e.target.checked)} />
         Tampilkan keyboard di layar booth
       </label>
+    </div>
+  );
+}
+
+const CAMERAS = [
+  { id: 'digicam', label: 'Digicam (Canon lewat digiCamControl)' },
+  { id: 'webcam', label: 'Webcam (pane webcam, WEBCAM_INDEX di backend .env)' },
+] as const;
+
+function CameraSection() {
+  const [settings, reload, err] = usePoll<{ cameraSource?: string }>(() => get('/api/admin/settings'));
+  const [saving, setSaving] = useState(false);
+  const current = settings?.cameraSource === 'webcam' ? 'webcam' : 'digicam';
+
+  const choose = async (cameraSource: string) => {
+    setSaving(true);
+    try {
+      await patch('/api/admin/settings', { cameraSource });
+      toast(cameraSource === 'webcam' ? 'Kamera foto: Webcam' : 'Kamera foto: Digicam');
+      await reload();
+    } catch (e) {
+      toast((e as Error).message, true);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="card">
+      <h2>Kamera</h2>
+      <p className="mu small">
+        Kamera yang memotret pelanggan dan mengisi live view booth. Langsung berlaku tanpa restart; jangan diganti saat ada sesi yang sedang memotret.
+      </p>
+      {err ? <div className="chip err">{err}</div> : null}
+      {CAMERAS.map((c) => (
+        <label key={c.id} className="f" style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+          <input type="radio" name="camera" checked={current === c.id} disabled={!settings || saving} onChange={() => void choose(c.id)} />
+          {c.label}
+        </label>
+      ))}
     </div>
   );
 }
