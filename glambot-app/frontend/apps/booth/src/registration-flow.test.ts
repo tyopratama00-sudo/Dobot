@@ -22,11 +22,10 @@ vi.mock('./api/client', async () => ({
   newRequestId: () => 'req',
   onConnectivity: () => () => undefined,
 }));
-vi.mock('./camera/service', () => ({ getCamera: vi.fn(), cameraInstance: vi.fn() }));
 vi.mock('./robot/floating', () => ({ robot: { say: vi.fn(), rbNav: (_t: string, _p: string, go: () => void) => go() } }));
 vi.mock('./voice', () => ({ clipSeconds: () => 0, loadAudioUploads: vi.fn(), paymentQrCue: () => null, voice: vi.fn() }));
 
-const { onIdleTimeout, submitRegistration } = await import('./flow');
+const { submitRegistration } = await import('./flow');
 const { currentScreen, get, set } = await import('./store');
 
 const snap = (status: string, version: number, extra = {}) => ({ id: 's1', status, version, quantity: 1, payment: null, templateId: null, slots: [], ...extra });
@@ -40,10 +39,10 @@ beforeEach(() => {
     const st = get().session?.status;
     if (st === 'REGISTRATION' && cmd.type === 'register') return snap('SELECT_PRINT', 6);
     if (st === 'REGISTRATION' && cmd.type === 'cancel') return snap('CANCELLED', 6);
-    throw new ApiError(409, 'INVALID_TRANSITION', `${cmd.type} not allowed in ${st}`);
+    return get().session; // rejected: the snapshot stays as it is
   });
   api.getSession.mockImplementation(async () => get().session);
-  set({ busy: null, notice: null, screenPreview: null, entering: false, holdPrintUntil: 0, clientError: null, session: snap('REGISTRATION', 5) } as never);
+  set({ busy: null, notice: null, screenPreview: null, entering: false, clientError: null, session: snap('REGISTRATION', 5) } as never);
 });
 
 test('a session in REGISTRATION shows the registration screen', () => {
@@ -72,12 +71,4 @@ test('a rejected registration stays on the screen and tells the pelanggan why', 
 
   await vi.waitFor(() => expect(get().notice).toBe('Alamat email tidak valid'));
   expect(currentScreen(get())).toBe('register');
-});
-
-test('registration timeout ends the unpaid visit and returns to welcome', async () => {
-  onIdleTimeout();
-
-  await vi.waitFor(() => expect(currentScreen(get())).toBe('welcome'));
-  expect(api.command).toHaveBeenCalledWith({ type: 'cancel' }, expect.anything());
-  expect(api.command).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'register' }), expect.anything());
 });

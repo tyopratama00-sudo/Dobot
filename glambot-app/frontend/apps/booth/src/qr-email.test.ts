@@ -23,11 +23,10 @@ vi.mock('./api/client', async () => ({
   newRequestId: () => 'req',
   onConnectivity: () => () => undefined,
 }));
-vi.mock('./camera/service', () => ({ getCamera: vi.fn(), cameraInstance: vi.fn() }));
 vi.mock('./robot/floating', () => ({ robot: { say: vi.fn() } }));
 vi.mock('./voice', () => ({ clipSeconds: () => 0, loadAudioUploads: vi.fn(), paymentQrCue: () => null, voice: vi.fn() }));
 
-const { onIdleTimeout, openEmailChange, saveEmailChange } = await import('./flow');
+const { openEmailChange, saveEmailChange } = await import('./flow');
 const { currentScreen, get, set } = await import('./store');
 
 const registered = { name: 'Rina', email: 'rina@gmial.com' };
@@ -43,11 +42,11 @@ beforeEach(() => {
   api.command.mockImplementation(async (cmd: { type: string }) => {
     const st = get().session?.status;
     if (st === 'QR_READY' && cmd.type === 'finish') return snap('FINISHED', 6);
-    throw new ApiError(409, 'INVALID_TRANSITION', `${cmd.type} not allowed in ${st}`);
+    return get().session; // rejected: the snapshot stays as it is
   });
   api.getSession.mockImplementation(async () => get().session);
   api.saveRegistration.mockImplementation(async (name: string, email: string) => ({ name, email }));
-  set({ busy: null, notice: null, screenPreview: null, entering: false, holdPrintUntil: 0, clientError: null, timerFrom: 0, session: snap('QR_READY', 5) } as never);
+  set({ busy: null, notice: null, screenPreview: null, entering: false, clientError: null, timerFrom: 0, session: snap('QR_READY', 5) } as never);
 });
 
 afterEach(() => {
@@ -91,12 +90,4 @@ test('an email change after the admin deleted the registration says so and drops
   expect(saved).toBe(false);
   expect(get().notice).toBe('Data registrasimu sudah dihapus petugas, jadi email tidak bisa diubah lagi. Fotomu tetap bisa diambil lewat QR ini, ya.');
   expect(get().session?.registration ?? null).toBeNull();
-});
-
-test('the QR timeout still finishes the session after an email change', async () => {
-  await saveEmailChange('rina@gmail.com');
-
-  onIdleTimeout();
-
-  await vi.waitFor(() => expect(get().session?.status).toBe('FINISHED'));
 });

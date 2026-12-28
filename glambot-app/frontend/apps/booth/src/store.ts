@@ -5,18 +5,17 @@ import {
   computeFrameLayout,
   DEFAULT_TEMPLATE_ID,
   findTemplate,
-  screenForState,
   type BoothConfig,
-  type BoothScreen,
   type EditParams,
   type PhotoDTO,
   type PhotoTemplate,
-  type SessionSnapshot,
 } from '@photobooth/shared';
 import type { Sticker } from './stickers';
-import { outputScreen } from './output-screen';
+import type { SessionSnapshot } from './booth-session/snapshot';
+import { screenOf, type BoothScreen } from './booth-session/steps';
 
-export type CapturePhase = 'move' | 'prep' | 'cd' | 'nice' | '';
+export type { CapturePhase } from './booth-session/snapshot';
+import type { CapturePhase } from './booth-session/snapshot';
 
 export interface HealthState {
   acceptingSessions: boolean;
@@ -32,14 +31,10 @@ export interface BoothState {
   config: BoothConfig | null;
   health: HealthState | null;
   online: boolean;
-  cameraState: string;
-  cameraError: string | null;
 
   session: SessionSnapshot | null;
   /** welcome → pay ninja animation in progress */
   entering: boolean;
-  /** keep the print screen visible (e.g. to show a print failure) until this time */
-  holdPrintUntil: number;
 
   // local UI state (prototype S.*)
   qty: number;
@@ -73,11 +68,8 @@ export const useBooth = create<BoothState>(() => ({
   config: null,
   health: null,
   online: true,
-  cameraState: 'disconnected',
-  cameraError: null,
   session: null,
   entering: false,
-  holdPrintUntil: 0,
   qty: 1,
   payBusy: false,
   payError: null,
@@ -107,8 +99,7 @@ export function currentScreen(s: BoothState, now = Date.now()): BoothScreen {
   const sess = s.session;
   if (!sess) return 'welcome';
   if (s.entering) return 'welcome';
-  if (now < s.holdPrintUntil) return 'print';
-  return outputScreen(sess.status, sess.quantity) ?? screenForState(sess.status);
+  return screenOf(sess);
 }
 
 export function templates(s: BoothState): PhotoTemplate[] {

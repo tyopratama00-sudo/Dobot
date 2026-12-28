@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
-import { UNPAID_STATES, type BoothScreen } from '@photobooth/shared';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { isUnpaid, type BoothScreen } from './booth-session/steps';
 import { currentScreen, get, set, useBooth, type BoothState } from './store';
 import { boot, onIdleTimeout } from './flow';
 import { robot } from './robot/floating';
@@ -15,26 +15,10 @@ import { Edit } from './screens/Edit';
 import { Final, Print, Qr, Thanks } from './screens/Output';
 import { CrashGuard, DevBar, ErrorScreen, Maintenance, Notice, ReconnectOverlay } from './screens/System';
 import { Robot } from './components/basics';
-import { hush, printDoneCue, voice, voiceOnScreen } from './voice';
+import { hush, voice, voiceOnScreen } from './voice';
 import { api } from './api/client';
 import { timeoutWarningText } from './timeout-notification';
 import { STAGE_H, STAGE_W } from './stage';
-
-const SCREEN_VOICE: Partial<Record<BoothScreen | 'maintenance', string[]>> = {
-  maintenance: ['welcome_maint'],
-  pay: ['pay_mode', 'pay_qty'],
-  register: ['reg_show'],
-  ready: ['countdown'],
-  review: ['review_show'],
-  tpl: ['tpl_type'],
-  pick: ['pick_show'],
-  edit: ['edit_show'],
-  final: ['final_show'],
-  print: ['print_wait'],
-  qr: ['qr_show'],
-  thanks: ['thanks'],
-  error: ['err_general'],
-};
 
 /** Welcome attract voice repeat, start to start (clip is ~12.5s). */
 const WELCOME_IDLE_MS = 60_000;
@@ -42,29 +26,18 @@ const WELCOME_IDLE_MS = 60_000;
 /** "Get ready, I'll count" cues played between the pose tip and 3-2-1. */
 const HOLDS = ['hold_1', 'hold_2', 'hold_4'];
 
-/** Voice cue on screen change, plus the few status changes inside one screen. */
+/**
+ * Voices of this booth's own screens and moments. What a Langkah says on entering it is the
+ * Langkah table's (BoothSession, VoicePort).
+ */
 function useScreenVoice(screen: BoothScreen | 'maintenance') {
-  const status = useBooth((s) => s.session?.status);
-  const quantity = useBooth((s) => s.session?.quantity ?? 0);
-  const expired = useBooth((s) => s.session?.payment?.status === 'EXPIRED');
   const online = useBooth((s) => s.online);
   const idle = useBooth((s) => s.timer?.mode === 'limit' && s.timer.left <= (s.config?.timeouts.warningSeconds ?? 15));
   const free = useBooth(isFree);
-  const last = useRef('');
+  // Maintenance is no Langkah: there is no visit.
   useEffect(() => {
-    const changed = screen !== last.current;
-    last.current = screen;
-    if (free && screen === 'pay') {
-      if (changed) voice('pay_free');
-      return;
-    }
-    if (status === 'PAYMENT_SUCCESS') voice('pay_ok');
-    else if (status === 'PAYMENT_FAILED') voice(expired ? 'pay_qr_expired' : 'pay_retry');
-    else if (status === 'PRINT_SUCCESS' && printDoneCue(quantity)) voice(printDoneCue(quantity)!);
-    // Countdown audio must start with the on-screen digits, so it cuts pay_ok.
-    else if (changed && screen === 'ready') voice('countdown');
-    else if (changed && SCREEN_VOICE[screen]) voiceOnScreen(SCREEN_VOICE[screen]!);
-  }, [screen, status, expired, quantity]);
+    if (screen === 'maintenance') voiceOnScreen(['welcome_maint']);
+  }, [screen]);
   // Session: announce the next angle while the robot moves, then the pose tip.
   const c = useBooth((s) => s.capture);
   const angles = useBooth((s) => s.session?.plan.angles ?? 0);
@@ -75,7 +48,7 @@ function useScreenVoice(screen: BoothScreen | 'maintenance') {
     // Polling can flip move/prep back and forth: speak each cue once per angle/shot.
     const key = `${seed}-${c.phase}-${c.angle}-${c.shot}`;
     if (screen !== 'session') return void said.current.clear(); // retake = fresh cues
-    // Countdown cue is timed to the shutter in flow.ts runCapture.
+    // Countdown cue is timed to the shutter in capture-view.ts.
     if (said.current.has(key)) return;
     said.current.add(key);
     const pose = sessionPose('prep', c.angle, c.shot, spa, seed);
@@ -182,7 +155,7 @@ function useTimer() {
       const show = (timer: BoothState['timer']) => (s.timer?.left !== timer?.left || s.timer?.mode !== timer?.mode) && set({ timer });
       const st = s.session?.status;
       const limit =
-        scr === 'pay' && st && UNPAID_STATES.has(st)
+        scr === 'pay' && st && isUnpaid(st)
           ? cfg.paymentSeconds
           : scr === 'register'
             ? cfg.registrationSeconds
@@ -258,29 +231,17 @@ export function App() {
   const booted = useBooth((s) => s.booted);
   const bootError = useBooth((s) => s.bootError);
   const screen = useBooth((s) => currentScreen(s));
-  const holdUntil = useBooth((s) => s.holdPrintUntil);
   const capture = useBooth((s) => s.capture);
   const shotsPerAngle = useBooth((s) => s.session?.plan.shotsPerAngle ?? 2);
   const sessionId = useBooth((s) => s.session?.id ?? '');
   const screenPreview = useBooth((s) => s.screenPreview);
-  const maintenance = useBooth(
-    (s) => !s.session && !s.entering && ((s.health && !s.health.acceptingSessions) || (s.config?.camera.mode === 'browser' && s.cameraState === 'error')),
-  );
-  const [, force] = useReducer((x: number) => x + 1, 0);
+  const maintenance = useBooth((s) => !s.session && !s.entering && !!s.health && !s.health.acceptingSessions);
 
   useEffect(() => {
     void boot();
   }, []);
   useTimer();
   useScreenVoice(maintenance ? 'maintenance' : screen);
-
-  // Re-evaluate the screen when a "hold" (print failure message) ends.
-  useEffect(() => {
-    const ms = holdUntil - Date.now();
-    if (ms <= 0) return;
-    const t = setTimeout(force, ms + 20);
-    return () => clearTimeout(t);
-  }, [holdUntil]);
 
   // prototype syncRob(): keep the floating mascot in step with the screen / pose
   useEffect(() => {

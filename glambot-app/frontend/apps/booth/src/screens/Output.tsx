@@ -101,13 +101,10 @@ export function Final() {
 /** prototype V.print — driven by the real print job progress */
 export function Print() {
   const session = useBooth((s) => s.session)!;
-  const st = session.status;
   const job = session.print;
-  const jobFailed = job?.status === 'FAILED' || job?.status === 'RETRYING';
-  // The print screen is held for a few seconds after a failure (store.holdPrintUntil)
-  // while the server already continues to the gallery.
-  const failed = st === 'PRINT_FAILED' || (jobFailed && (st === 'GENERATING_GALLERY' || st === 'QR_READY'));
-  const target = st === 'RENDERING' ? 8 : st === 'PRINTING' ? Math.round(10 + 0.88 * (job?.progress ?? 0)) : 100;
+  // Menyusun hasil holds this screen a few seconds after a failure before the QR.
+  const failed = job?.status === 'FAILED' || job?.status === 'RETRYING';
+  const target = job?.status === 'RENDERING' ? 8 : job?.status === 'PRINTING' ? Math.round(10 + 0.88 * (job.progress ?? 0)) : 100;
   const [shown, setShown] = useState(0);
   useEffect(() => {
     const t = setInterval(() => setShown((v) => (v < target ? Math.min(target, v + (target - v > 20 ? 3 : 1)) : v)), 60);

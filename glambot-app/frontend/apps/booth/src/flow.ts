@@ -2,33 +2,27 @@ import {
   activePhotos,
   applyEditOp,
   randomPick,
-  CAPTURE_STATES,
   chooseForAngle,
   clampQuantity,
   defaultEdit,
   DEFAULT_TEMPLATE_ID,
   FILTERS,
-  isTerminal,
-  nextMissingStep,
   p2,
-  sessionTip,
   togglePick as togglePickIds,
   type EditOp,
   type EditParams,
   type SessionCommand,
-  type SessionSnapshot,
-  type SessionState,
 } from '@photobooth/shared';
-import { api, ApiError, NetworkError, newRequestId, onConnectivity } from './api/client';
+import { ModeSync } from './booth-session/mode-sync';
+import type { SessionSnapshot } from './booth-session/snapshot';
+import type { BoothStep, CustomerEvent } from './booth-session/steps';
+import { api, ApiError, NetworkError, newRequestId, onConfigOutdated, onConnectivity, type TimeoutCommand } from './api/client';
 import { CALL_STAFF, customerMessage, NO_PHOTOS_PROBLEM } from './customer-error';
-import { getCamera, cameraInstance } from './camera/service';
 import { robot } from './robot/floating';
-import { clipSeconds, loadAudioUploads, paymentQrCue, voice } from './voice';
-import { photoPose } from './capture-pose';
-import { canSwitchMode, freeModeOutdated, modeChanged, qtyAfterModeSwitch } from './payment-mode';
+import { loadAudioUploads, paymentQrCue, voice } from './voice';
+import { showCapture, stopCapture } from './capture-view';
 import { MAX_STICKERS, type Sticker } from './stickers';
-import { currentScreen, currentTemplate, flatPhotos, get, plan, scaleMs, set, type BoothState } from './store';
-import { timeoutAction } from './timeout-flow';
+import { currentScreen, currentTemplate, flatPhotos, get, scaleMs, set, type BoothState } from './store';
 
 /** How often the booth checks whether admin switched between free and paid mode. */
 export const MODE_POLL_MS = 3000;
@@ -39,39 +33,12 @@ export const NO_PHOTOS_RESET_MS = 8000;
 /** How long the paid ticket stays up before the session begins. */
 export const PAID_HOLD_MS = 4000;
 
-/* ------------------------------------------------------------------ abort token (prototype `tok`) */
+/* ------------------------------------------------------------------ visit token (prototype `tok`) */
 
+/** Bumped when the visit ends: timers and retries of the visit before it do nothing. */
 let tok = 0;
-class Aborted extends Error {}
-const wait = (ms: number, t: number) =>
-  new Promise<void>((res, rej) => setTimeout(() => (t === tok ? res() : rej(new Aborted())), scaleMs(ms)));
-const isAbort = (e: unknown) => e instanceof Aborted;
-
-const SAVE_KEY = 'pb.session';
-function saveSession() {
-  try {
-    if (api.sessionId && api.token) localStorage.setItem(SAVE_KEY, JSON.stringify({ id: api.sessionId, token: api.token }));
-  } catch {
-    /* ignore */
-  }
-}
-function loadSaved(): { id: string; token: string } | null {
-  try {
-    return JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
-  } catch {
-    return null;
-  }
-}
-function clearSaved() {
-  try {
-    localStorage.removeItem(SAVE_KEY);
-  } catch {
-    /* ignore */
-  }
-}
 
 let unsubscribe: (() => void) | null = null;
-let captureRunning = false;
 let beginScheduled = false;
 
 /* ------------------------------------------------------------------ boot & recovery */
@@ -109,14 +76,11 @@ export async function boot() {
     } as Partial<BoothState>);
     return;
   }
-  const cam = getCamera(config.camera);
-  cam.onStatus((st) => set({ cameraState: st.state, cameraError: st.lastError ?? null }));
-  if (config.camera.mode === 'browser') void cam.start().catch(() => undefined);
-
   onConnectivity((online) => {
     set({ online });
     if (online) void resync();
   });
+  onConfigOutdated(pricesChanged);
 
   await refreshHealth();
   await recover();
@@ -125,8 +89,6 @@ export async function boot() {
   setInterval(() => {
     const s = get();
     if (!s.session) void refreshHealth();
-    const c = cameraInstance();
-    if (c && c.mode === 'browser' && s.cameraState === 'error' && !s.session) void c.start().catch(() => undefined);
   }, 15000);
   setInterval(() => void heartbeat(), 10000);
   void heartbeat();
@@ -144,52 +106,20 @@ export async function refreshHealth() {
 
 async function heartbeat() {
   const s = get();
-  const cam = cameraInstance();
   try {
-    const r = await api.heartbeat({
-      camera: cam?.mode === 'browser' ? { state: s.cameraState, model: cam.status().model, error: s.cameraError ?? undefined } : undefined,
-      screen: currentScreen(s),
-      sessionId: s.session?.id ?? null,
-    });
-    cam?.setFault(r.cameraFault);
+    await api.heartbeat({ screen: currentScreen(s), sessionId: s.session?.id ?? null });
   } catch {
     /* offline */
   }
 }
 
+/** The saved visit is already loaded, and moved by the table's saatRestart, in this same process. */
 async function recover() {
-  const saved = loadSaved();
-  let snap: SessionSnapshot | null = null;
-  if (saved) {
-    api.sessionId = saved.id;
-    api.token = saved.token;
-    try {
-      snap = await api.getSession();
-    } catch {
-      api.clear();
-      clearSaved();
-    }
-  }
-  if (!snap || isTerminal(snap.status)) {
-    try {
-      const r = await api.active();
-      if (r.session && r.token) {
-        api.sessionId = r.session.id;
-        api.token = r.token;
-        snap = r.session;
-      }
-    } catch {
-      /* no recovery possible */
-    }
-  }
-  if (snap && !isTerminal(snap.status) && snap.status !== 'FINISHED') {
-    saveSession();
-    subscribe();
-    applySnapshot(snap, true);
-  } else {
-    api.clear();
-    clearSaved();
-  }
+  const { session } = await api.active();
+  if (!session) return;
+  subscribe();
+  applySnapshot(session, true);
+  api.booth.resume();
 }
 
 function subscribe() {
@@ -216,10 +146,12 @@ export function applySnapshot(next: SessionSnapshot, recovering = false) {
   const patch: Partial<BoothState> = { session: next };
   if (!prev || prev.status !== next.status || recovering) onEnterState(prev?.status ?? null, next, patch, recovering);
   set(patch);
+  showCapture(prev?.id === next.id ? prev : null, next);
+  // An effect failed after the Langkah moved (e.g. ROBOT_UNAVAILABLE on a retake).
+  if (next.notice && next.notice !== prev?.notice && !recovering) tellCustomer(next.notice);
 }
 
-function onEnterState(prevStatus: SessionState | null, next: SessionSnapshot, patch: Partial<BoothState>, recovering: boolean) {
-  const s = get();
+function onEnterState(prevStatus: BoothStep | null, next: SessionSnapshot, patch: Partial<BoothState>, recovering: boolean) {
   switch (next.status) {
     case 'SELECT_PRINT':
     case 'WAITING_PAYMENT':
@@ -234,12 +166,6 @@ function onEnterState(prevStatus: SessionState | null, next: SessionSnapshot, pa
           if (t === tok) beginAfterPayment();
         }, scaleMs(PAID_HOLD_MS));
       }
-      break;
-    case 'READY':
-      void runSession(null);
-      break;
-    case 'RETAKE':
-      void runSession(next.capture.retakeAngle ?? next.retakenAngles[next.retakenAngles.length - 1] ?? 0);
       break;
     case 'FRAME_SELECTION':
       patch.tplId = next.templateId ?? DEFAULT_TEMPLATE_ID;
@@ -260,8 +186,8 @@ function onEnterState(prevStatus: SessionState | null, next: SessionSnapshot, pa
     case 'REVIEW':
       // Robot or camera failed: there is nothing to pick, so frame/photo selection would wait forever.
       if (next.status === 'REVIEW' && activePhotos(next.photos).length === 0) {
+        // Review's voice in the Langkah table is err_general here.
         patch.clientError = { code: 'NO_PHOTOS', message: NO_PHOTOS_PROBLEM.message };
-        voice('err_general');
         const t = tok;
         setTimeout(() => t === tok && resetToWelcome(), NO_PHOTOS_RESET_MS);
         break;
@@ -270,36 +196,23 @@ function onEnterState(prevStatus: SessionState | null, next: SessionSnapshot, pa
       if (next.status === 'FINAL_PREVIEW' && (recovering || prevStatus !== 'EDITING'))
         patch.edits = Object.fromEntries(next.slots.map((x) => [x.slotIndex, x.edit]));
       break;
-    case 'PRINT_FAILED':
-      patch.holdPrintUntil = Date.now() + 6500;
-      break;
     case 'CANCELLED':
-    case 'EXPIRED':
+    // Welcome: Selesai or Error left alone (their timeout in the Langkah table).
+    case 'IDLE':
       setTimeout(resetToWelcome, 0);
       break;
     default:
       break;
   }
-  // A restart in the middle of the capture phase: re-synchronise with the server.
-  if (recovering && CAPTURE_STATES.has(next.status) && !['READY', 'RETAKE'].includes(next.status)) void sendResilient({ type: 'resume' });
-  if (recovering && next.status === 'SESSION_COMPLETE') void sendResilient({ type: 'resume' });
-  void s;
 }
 
 /* ------------------------------------------------------------------ commands */
 
-export async function send(cmd: SessionCommand, opts: { timeoutMs?: number; requestId?: string; retries?: number } = {}): Promise<SessionSnapshot | null> {
-  try {
-    const snap = await api.command(cmd, opts);
-    applySnapshot(snap);
-    return snap;
-  } catch (e) {
-    if (e instanceof ApiError && e.code === 'INVALID_TRANSITION') {
-      await resync();
-      return null;
-    }
-    throw e;
-  }
+/** A command the Langkah table rejects comes back as the unchanged snapshot, not an error. */
+export async function send(cmd: SessionCommand | TimeoutCommand, opts: { timeoutMs?: number; requestId?: string; retries?: number } = {}): Promise<SessionSnapshot | null> {
+  const snap = await api.command(cmd, opts);
+  applySnapshot(snap);
+  return snap;
 }
 
 /** Keeps retrying through network outages (same request id → idempotent). */
@@ -323,52 +236,29 @@ async function guard(name: string, fn: () => Promise<unknown>) {
   try {
     await fn();
   } catch (e) {
-    if (isAbort(e)) return;
     console.warn(`[booth] ${name} failed:`, e);
-    const msg = customerMessage(e);
-    robot.say(msg, 2600);
-    voice('err_general');
-    set({ notice: msg });
-    setTimeout(() => get().notice === msg && set({ notice: null }), 4000);
+    tellCustomer(customerMessage(e));
   } finally {
     set({ busy: null });
   }
 }
 
+/** Say it, and show it for 4 s. */
+function tellCustomer(msg: string) {
+  robot.say(msg, 2600);
+  voice('err_general');
+  set({ notice: msg });
+  setTimeout(() => get().notice === msg && set({ notice: null }), 4000);
+}
+
 /* ------------------------------------------------------------------ welcome & payment */
 
 let payTimer: ReturnType<typeof setTimeout> | undefined;
-/** payBusy stays on until the first request of a session, so it cannot tell whether one is running. */
-let paymentRequests = 0;
-let modeSyncing = false;
 
-const requestInFlight = () => paymentRequests > 0 || !!get().busy;
-const mayPickUpMode = () => canSwitchMode(get().session?.status, requestInFlight());
+const modeSync = new ModeSync(api.booth, api, { config: () => get().config, qty: () => get().qty, busy: () => !!get().busy, show: (p) => set(p) });
 
-/**
- * Apply a mode switch from admin as soon as the customer is somewhere it is safe to do so.
- * Keyboard di Layar only changes how text is typed, so it applies on any screen.
- */
-export async function syncMode() {
-  if (modeSyncing || requestInFlight()) return;
-  modeSyncing = true;
-  try {
-    const mode = await api.mode();
-    const onScreenKeyboard = mode.onScreenKeyboard !== false;
-    const current = get().config;
-    if (current && (current.onScreenKeyboard !== false) !== onScreenKeyboard) set({ config: { ...current, onScreenKeyboard } });
-    if (!mayPickUpMode() || !modeChanged(get().config, mode)) return;
-    const config = await api.config();
-    // config() falls back to paid defaults if /api/config fails: never switch on that.
-    if (modeChanged(config, mode) || !mayPickUpMode()) return;
-    const s = get();
-    set({ config: { ...config, timingScale: s.config?.timingScale ?? config.timingScale }, qty: qtyAfterModeSwitch(s.config, config, s.qty), payError: null });
-  } catch {
-    /* backend unreachable: the next tick tries again */
-  } finally {
-    modeSyncing = false;
-  }
-}
+/** Apply a mode switch from admin as soon as the customer is somewhere it may change. */
+export const syncMode = () => modeSync.tick();
 
 export async function startSession() {
   const s = get();
@@ -378,15 +268,15 @@ export async function startSession() {
   // Admin may have swapped clips since boot; the rest of the session uses the new list.
   void loadAudioUploads();
   const t = tok;
-  const anim = new Promise((r) => setTimeout(r, 1900));
+  // The visit starts as the welcome animation ends, so its first Langkah speaks as its screen opens.
+  await new Promise((r) => setTimeout(r, 1900));
+  if (t !== tok) return;
   try {
     const r = await api.createSession();
     if (t !== tok) return;
-    saveSession();
     subscribe();
     applySnapshot(r.session);
   } catch (e) {
-    await anim;
     set({ entering: false, payBusy: false, session: null });
     api.clear();
     if (e instanceof ApiError && e.code === 'MAINTENANCE') await refreshHealth();
@@ -397,28 +287,26 @@ export async function startSession() {
     }
     return;
   }
-  await anim;
-  if (t === tok) set({ entering: false });
+  set({ entering: false });
+}
+
+/** The free page was asked to pay: the table dropped the QR; tell the customer and load the new prices. */
+function pricesChanged() {
+  set({ payBusy: false, payError: 'Pengaturan harga baru saja berubah. Coba lagi, ya.' });
+  voice('pay_busy');
+  // New config moves the customer off the free page when Free Mode really is off.
+  void api
+    .config()
+    .then((config) => get().session && set({ config: { ...config, timingScale: get().config?.timingScale ?? config.timingScale } }))
+    .catch(() => undefined);
 }
 
 async function requestPayment(q: number) {
-  paymentRequests++;
   set({ payBusy: true, payError: null });
   try {
     const st = get().session?.status;
     if (st === 'PAYMENT_FAILED') await send({ type: 'retry_payment' });
-    const snap = await api.payment(q);
-    if (freeModeOutdated(get().config, snap.status)) {
-      applySnapshot(api.abandonPayment());
-      set({ payBusy: false, payError: 'Pengaturan harga baru saja berubah. Coba lagi, ya.' });
-      voice('pay_busy');
-      // New config moves the customer off the free page when Free Mode really is off.
-      void api
-        .config()
-        .then((config) => get().session && set({ config: { ...config, timingScale: get().config?.timingScale ?? config.timingScale } }))
-        .catch(() => undefined);
-      return;
-    }
+    const snap = await api.payment(q, get().config?.freeMode === true);
     applySnapshot(snap);
     if (get().qty === q) set({ payBusy: false });
   } catch (e) {
@@ -430,8 +318,6 @@ async function requestPayment(q: number) {
     console.warn('[booth] payment failed:', e);
     set({ payBusy: false, payError: customerMessage(e, `Layanan pembayaran sedang sibuk. Coba lagi sebentar. Jika masih gagal, ${CALL_STAFF.toLowerCase()}`) });
     voice('pay_busy');
-  } finally {
-    paymentRequests--;
   }
 }
 
@@ -533,7 +419,7 @@ export function backFromPay() {
     } catch {
       /* the server reaper expires it anyway */
     }
-    if (get().session && ['CANCELLED', 'EXPIRED'].includes(get().session!.status)) resetToWelcome();
+    if (get().session && get().session!.status === 'CANCELLED') resetToWelcome();
     else if (!get().session || get().session!.status !== 'PAYMENT_SUCCESS') resetToWelcome();
   });
 }
@@ -584,199 +470,6 @@ export async function saveEmailChange(email: string): Promise<boolean> {
   return saved;
 }
 
-/* ------------------------------------------------------------------ capture (prototype ready() + run()) */
-
-function setCapture(p: Partial<BoothState['capture']>) {
-  set({ capture: { ...get().capture, ...p } });
-}
-
-/** Bubble after each shot; voice clip is `sess_nice_<index+1>` (≤2s, the bubble shows 2s). */
-const NICE = [
-  'Bagus banget!',
-  'Keren abis!',
-  'Nice!',
-  'Mantul!',
-  'Gaya kamu oke!',
-  'Fotogenik banget!',
-  'Posenya pas banget!',
-  'Senyumnya juara!',
-];
-
-async function runSession(retakeAngle: number | null) {
-  if (captureRunning) return;
-  captureRunning = true;
-  const t = tok;
-  const cfg = get().config!;
-  try {
-    if (retakeAngle === null) {
-      // READY: "Mulai dalam N detik"
-      // Real seconds, as many as the countdown clip lasts; admin value only when the clip is missing.
-      const clip = await clipSeconds('countdown');
-      const total = clip > 0 ? Math.ceil(clip) : (get().session?.plan.readySeconds ?? cfg.session.readySeconds);
-      set({ readyCd: total, readyTotal: total });
-      for (let cd = total; cd > 0; cd--) {
-        set({ readyCd: cd });
-        await wait(1000, t);
-      }
-    }
-    await runCapture(t, retakeAngle);
-  } catch (e) {
-    if (!isAbort(e)) {
-      console.warn('[booth] capture failed:', e);
-      set({ notice: customerMessage(e, `Robot atau kamera sedang terkendala. ${CALL_STAFF}`) });
-      await resync();
-    }
-  } finally {
-    captureRunning = false;
-  }
-}
-
-/**
- * The dobot sequence runs on its own (enabled by `begin`): it moves through the
- * presets and the Go backend auto-captures at each one. The booth only observes
- * Flask /detection + Go /api/robot/config + the session photos and mirrors that
- * into the capture screen, then hands over to REVIEW when the sequence ends.
- */
-async function runCapture(t: number, retakeAngle: number | null) {
-  if (retakeAngle === null) await sendResilient({ type: 'move', angle: 0 }, 30000);
-  const started = Date.now();
-  // No on-screen timer: the session runs until all angles are shot. This cap only rescues a stuck robot.
-  // A retake shoots one pose; cap it well below the full-session limit.
-  const limitMs = retakeAngle === null ? api.captureLimitMs : 120000;
-  let seenActive = false;
-  const count0 = get().session?.photos.length ?? 0;
-  let count = count0;
-  let angle = retakeAngle ?? Math.min(count, plan(get()).angles - 1);
-  let lastCd: number | null = null;
-  setCapture({ angle, shot: 1, phase: 'move', message: '', cd: null, shotUrl: null });
-  /** Local countdown anchored to backend shutter deadline, not poll arrival. */
-  let shutterAt: number | null = null;
-  let armedKey: number | null = null;
-  let firedKey: number | null = null;
-  /** When "Jepret!" showed; non-null until the photo arrives (or gives up). */
-  let snapAt: number | null = null;
-  /** Robot pose index whose countdown fired the last shutter; the photo is filed under it. */
-  let shotIndex: number | null = null;
-  /** Last "nice" line shown, so the next shot never repeats it. */
-  let nice = -1;
-  const ticker = setInterval(() => {
-    if (shutterAt === null || t !== tok) return;
-    const left = shutterAt - Date.now();
-    if (left <= 0) {
-      // Go fires the shutter now: "Jepret!", flash, freeze the live frame.
-      firedKey = armedKey;
-      shotIndex = armedKey;
-      shutterAt = null;
-      lastCd = null;
-      snapAt = Date.now();
-      setCapture({ phase: 'cd', freeze: true });
-      cd('snap');
-      flash();
-      const s = get().session;
-      voice('snap_' + sessionTip(s?.id ?? '', angle, 0, s?.plan.shotsPerAngle ?? 2)[3], true);
-      return;
-    }
-    const digit = left > 2000 ? 3 : left > 1000 ? 2 : 1;
-    if (digit !== lastCd) {
-      lastCd = digit;
-      setCapture({ phase: 'cd' });
-      cd(digit);
-      voice(['satu', 'dua', 'tiga'][digit - 1], digit !== 3);
-    }
-  }, 50);
-  try {
-    for (;;) {
-      await wait(250, t);
-      const [det, rc] = await Promise.all([api.robotDetection(), api.robotConfig()]);
-      const seq = det?.sequence;
-      if (seq?.total) api.setPlanAngles(seq.total);
-      const total = plan(get()).angles;
-      const robotAngle = photoPose(null, seq?.index, total);
-      const snap = await api.refreshPhotos(photoPose(shotIndex, seq?.index, total));
-      if (t !== tok) throw new Aborted();
-      if (snap) applySnapshot(snap);
-      const n = get().session?.photos.length ?? 0;
-      const fsm = det?.fsm_state;
-      if (fsm === 'MOVING' || fsm === 'TRACKING' || fsm === 'CAPTURING' || rc?.auto_capture_active) seenActive = true;
-      angle = retakeAngle ?? robotAngle ?? Math.min(total - 1, n);
-
-      if (n > count) {
-        count = n;
-        shotIndex = null;
-        if (snapAt === null) flash();
-        firedKey = armedKey;
-        shutterAt = null;
-        lastCd = null;
-        const last = get().session!.photos.at(-1)!;
-        const doneAngles = new Set(get().session!.photos.map((p) => p.angle)).size;
-        const more = retakeAngle === null && doneAngles < total;
-        if (more) nice = (nice + 1 + Math.floor(Math.random() * (NICE.length - 1))) % NICE.length;
-        const msg = retakeAngle !== null ? 'Foto baru tersimpan!' : more ? NICE[nice] : 'Mantap! Semua angle selesai.';
-        snapAt = null;
-        // "Nice" shows at once over the frozen frame; the real photo swaps in once decoded (no blank gap).
-        setCapture({ angle, phase: 'nice', cd: null, message: msg });
-        voice(retakeAngle !== null ? 'sess_retake_ok' : more ? `sess_nice_${nice + 1}` : 'sess_done');
-        await Promise.all([preload(last.previewUrl, 3000).then(() => t === tok && setCapture({ shotUrl: last.previewUrl, freeze: false })), wait(2000, t)]);
-        if (t !== tok) throw new Aborted();
-        setCapture({ shotUrl: null });
-        continue;
-      }
-      // Shot failed or never arrived: unfreeze and fall back to live view.
-      if (snapAt !== null && Date.now() - snapAt > 8000) {
-        snapAt = null;
-        setCapture({ freeze: false, cd: null });
-      }
-
-      const done =
-        det?.session_stopped ||
-        (seenActive && (seq?.complete || fsm === 'DONE')) ||
-        (!det && (retakeAngle === null ? n >= total : n > count0)) ||
-        Date.now() - started > limitMs;
-      if (done) {
-        await sendResilient({ type: 'skip_angles' }, 30000);
-        return;
-      }
-
-      // 3-2-1 only from Go's timer. Go presses shutter as "1" appears; show 1
-      // briefly, then indicate capture processing until the photo arrives.
-      // Robot moves and the prep window show no digits. Deduplicate per pose.
-      const key = seq?.index ?? -(n + 1);
-      const leftMs = rc?.auto_capture_active ? rc.auto_capture_remaining_ms : 0;
-      if (key !== firedKey && leftMs > 0 && (shutterAt === null || key !== armedKey)) {
-        armedKey = key;
-        shutterAt = Date.now() + leftMs;
-        lastCd = null;
-      }
-      if (shutterAt === null && snapAt === null) {
-        const prepEnd = fsm === 'TRACKING' && seq ? Date.now() + seq.seconds_left * 1000 : 0;
-        setCapture({ angle, phase: fsm === 'TRACKING' || fsm === 'CAPTURING' || rc?.auto_capture_active ? 'prep' : 'move', cd: null, prepEnd });
-      }
-    }
-  } finally {
-    clearInterval(ticker);
-    setCapture({ freeze: false });
-  }
-}
-
-/** Resolves once the image is decoded (or failed / timed out). */
-function preload(url: string, ms: number) {
-  return new Promise<void>((res) => {
-    const img = new Image();
-    img.onload = img.onerror = () => res();
-    setTimeout(res, ms);
-    img.src = url;
-  });
-}
-
-function cd(v: number | 'cam' | 'snap') {
-  const c = get().capture as BoothState['capture'] & { cd?: number | 'cam' | 'snap'; cdKey?: number };
-  set({ capture: { ...c, cd: v, cdKey: (c.cdKey ?? 0) + 1 } as BoothState['capture'] });
-}
-function flash() {
-  const c = get().capture as BoothState['capture'] & { flashKey?: number };
-  set({ capture: { ...c, flashKey: (c.flashKey ?? 0) + 1 } as BoothState['capture'] });
-}
-
 /* ------------------------------------------------------------------ review */
 
 export function tapReviewPhoto(angle: number, id: string) {
@@ -804,8 +497,6 @@ export function retake(angle: number) {
 
 /** "Selesai": end the robot sequence early once the frame's slots can be filled. */
 export function skipSession() {
-  captureRunning = false;
-  tok++;
   voice('sess_skip');
   robot.rbNav('Selesai!', 'cheer', () => {
     if (get().busy) return;
@@ -813,9 +504,27 @@ export function skipSession() {
   });
 }
 
+/**
+ * What a customer button shows before its event is sent; its voice is the Langkah table's. A quiet
+ * customer the Langkah table moves on (timeout) gets the same, for the button the table presses for them.
+ */
+const BUTTONS: Partial<Record<CustomerEvent['type'], { busy: string; say: string; pose: string }>> = {
+  choose_frame: { busy: 'frames', say: 'Pilih fotonya, yuk!', pose: 'point' },
+  frame: { busy: 'frame', say: 'Siap foto!', pose: 'cam' },
+  photos: { busy: 'photos', say: 'Saatnya edit!', pose: 'point' },
+  edit_done: { busy: 'edit_done', say: 'Hampir selesai!', pose: 'cheer' },
+};
+
+/** Press a customer button: its voice and robot, then `sendIt` (guarded against double taps). */
+function press(type: CustomerEvent['type'], sendIt: () => Promise<unknown>) {
+  const b = BUTTONS[type];
+  if (!b) return void guard(type, sendIt);
+  api.booth.pressed(type);
+  robot.rbNav(b.say, b.pose, () => void guard(b.busy, sendIt));
+}
+
 export function toFrames() {
-  voice('review_ok');
-  robot.rbNav('Pilih fotonya, yuk!', 'point', () => void guard('frames', () => send({ type: 'choose_frame' })));
+  press('choose_frame', () => send({ type: 'choose_frame' }));
 }
 
 export function back() {
@@ -838,7 +547,7 @@ export function chooseTemplate(id: string) {
 }
 
 export function confirmTemplate() {
-  robot.rbNav('Siap foto!', 'cam', () => void guard('frame', () => send({ type: 'frame', templateId: currentTemplate(get()).id })));
+  press('frame', () => send({ type: 'frame', templateId: currentTemplate(get()).id }));
 }
 
 /* ------------------------------------------------------------------ pick (prototype fpk / autoFp) */
@@ -857,7 +566,12 @@ export function togglePick(id: string) {
 
 export function autoPick() {
   const s = get();
-  set({ picks: randomPick(flatPhotos(s), currentTemplate(s).photoCount) });
+  showAutoPick(randomPick(flatPhotos(s), currentTemplate(s).photoCount));
+}
+
+/** Pilihkan: the photos picked for the customer show on screen. */
+function showAutoPick(picks: string[]) {
+  set({ picks });
   robot.react('free', 'dance', 'Dipilihkan!', 'star', 1.6);
   voice('pick_auto');
 }
@@ -871,8 +585,7 @@ export function clearPicks() {
 export function confirmPicks() {
   const s = get();
   if (s.picks.length !== currentTemplate(s).photoCount) return;
-  voice('pick_ok');
-  robot.rbNav('Saatnya edit!', 'point', () => void guard('photos', () => send({ type: 'photos', photoIds: get().picks })));
+  press('photos', () => send({ type: 'photos', photoIds: get().picks }));
 }
 
 /* ------------------------------------------------------------------ edit (prototype ed() + gestures) */
@@ -942,14 +655,11 @@ export function editOp(op: EditOp) {
 }
 
 export function editDone() {
-  voice('edit_ok');
-  robot.rbNav('Hampir selesai!', 'cheer', () =>
-    void guard('edit_done', async () => {
-      clearTimeout(editTimer);
-      const slots = Object.entries(get().edits).map(([k, edit]) => ({ slotIndex: Number(k), edit }));
-      await send({ type: 'edit_done', slots });
-    }),
-  );
+  press('edit_done', async () => {
+    clearTimeout(editTimer);
+    const slots = Object.entries(get().edits).map(([k, edit]) => ({ slotIndex: Number(k), edit }));
+    await send({ type: 'edit_done', slots });
+  });
 }
 
 /* ------------------------------------------------------------------ final / print / qr / thanks */
@@ -963,47 +673,37 @@ export function finish() {
   void guard('finish', () => send({ type: 'finish' }));
 }
 
-/** Timeout handling per screen (unpaid → cancel, paid → auto-complete, done → finish). */
+/**
+ * The page's time limit ran out: the Langkah table says which button the quiet customer is taken
+ * to press (saatTimeout), and the customer sees and hears that button as if they had pressed it.
+ */
 export function onIdleTimeout() {
   const s = get();
   if (s.screenPreview) return;
-  const st = s.session?.status;
-  if (!st) return;
-  // Registrasi comes before the package: nothing is paid yet, so a timeout ends the visit too.
-  if (st === 'REGISTRATION' || st === 'SELECT_PRINT' || st === 'WAITING_PAYMENT' || st === 'PAYMENT_FAILED') return backFromPay();
-  switch (timeoutAction(st)) {
-    case 'choose-frame': return toFrames();
-    case 'confirm-frame': return confirmTemplate();
-    case 'auto-pick':
-      autoPick();
-      return confirmPicks();
-    case 'finish-edit': return editDone();
-    case 'confirm-output': return void guard('auto', () => send({ type: 'confirm' }));
-    case 'auto-complete':
-      return void guard('auto', async () => {
-        await flushEdits();
-        await send({ type: 'auto_complete' });
-      });
-    case 'finish': return finish();
-    case 'reset': return resetToWelcome();
-  }
+  // The client-side error page (no photos): like Error, a timeout goes back to Welcome.
+  if (s.clientError) return resetToWelcome();
+  const e = api.booth.timeoutEvent();
+  if (!e) return;
+  if (e.type === 'photos') showAutoPick(e.photoIds);
+  press(e.type, async () => {
+    if (get().session?.status === 'EDITING') await flushEdits();
+    await send(e);
+  });
 }
 
 /** prototype init(); go('welcome') */
 export function resetToWelcome() {
   tok++;
-  captureRunning = false;
+  stopCapture();
   beginScheduled = false;
   clearTimeout(payTimer);
   clearTimeout(editTimer);
   unsubscribe?.();
   unsubscribe = null;
   api.clear();
-  clearSaved();
   set({
     session: null,
     entering: false,
-    holdPrintUntil: 0,
     qty: 1,
     payBusy: false,
     payError: null,

@@ -125,12 +125,6 @@ test('free payment flow does not announce QR scanning', async () => {
   expect(paymentQrCue(false)).toBe('pay_show');
 });
 
-test('digital-only session has no print completion cue', async () => {
-  const { printDoneCue } = await import('./voice');
-  expect(printDoneCue(0)).toBeNull();
-  expect(printDoneCue(1)).toBe('print_done');
-});
-
 test('shutter cue waits for final countdown word', async () => {
   const { voice } = await import('./voice');
   played.length = 0;

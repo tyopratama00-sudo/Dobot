@@ -18,7 +18,6 @@ vi.mock('./api/client', () => ({
   newRequestId: () => 'req',
   onConnectivity: () => () => undefined,
 }));
-vi.mock('./camera/service', () => ({ getCamera: vi.fn(), cameraInstance: vi.fn() }));
 vi.mock('./robot/floating', () => ({ robot: { say: vi.fn(), react: vi.fn(), rbNav: (_t: string, _p: string, go: () => void) => go() } }));
 vi.mock('./voice', () => ({ clipSeconds: () => 0, loadAudioUploads: vi.fn(), paymentQrCue: () => null, voice: vi.fn() }));
 
@@ -33,7 +32,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   api.config.mockReturnValue(new Promise(() => undefined));
   api.health.mockReturnValue(new Promise(() => undefined));
-  set({ busy: null, notice: null, screenPreview: null, entering: false, holdPrintUntil: 0, clientError: null, session: snap('ROBOT_MOVING', 5) } as never);
+  set({ busy: null, notice: null, screenPreview: null, entering: false, clientError: null, session: snap('ROBOT_MOVING', 5) } as never);
 });
 
 afterEach(() => vi.useRealTimers());

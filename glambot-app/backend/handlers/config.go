@@ -3,6 +3,7 @@ package handlers
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"slices"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 
 	"photobooth/database"
 	"photobooth/mailer"
+	"photobooth/services"
 )
 
 // Timer layar booth: disimpan di app_settings (key→value TEXT), fallback ke
@@ -27,6 +29,8 @@ const (
 	keyRegistrationEnabled = "registration_enabled"
 	// Keyboard di Layar (default aktif). Mati = booth memakai keyboard hardware.
 	keyOnScreenKeyboard = "on_screen_keyboard"
+	// Kamera foto: "digicam" (Canon lewat digiCamControl, default) atau "webcam".
+	keyCameraSource = "camera_source"
 )
 
 type timerField struct {
@@ -79,15 +83,16 @@ type timerConfig struct {
 	FreeDigitalOnly    bool              `json:"freeDigitalOnly"`
 	// Admin: nilai tersimpan. Publik (GET /api/config): true hanya bila email
 	// booth juga diatur, supaya pelanggan tidak mengisi email yang tak terkirim.
-	RegistrationEnabled bool `json:"registrationEnabled"`
-	OnScreenKeyboard    bool `json:"onScreenKeyboard"`
+	RegistrationEnabled bool   `json:"registrationEnabled"`
+	OnScreenKeyboard    bool   `json:"onScreenKeyboard"`
+	CameraSource        string `json:"cameraSource"`
 }
 
 // loadTimerConfig membaca timer dari app_settings, mengisi default untuk key
 // yang belum ada / nilainya tidak valid.
 func loadTimerConfig() (timerConfig, error) {
-	cfg := timerConfig{Timeouts: map[string]int{}, Session: map[string]int{}, Display: map[string]string{}, VoucherChipEnabled: true, VoucherChipCode: defaultChipCode, OnScreenKeyboard: true}
-	keys := []string{keyVoucherChip, keyVoucherChipCode, keyFreeModeBackup, keyFreeDigitalOnly, keyRegistrationEnabled, keyOnScreenKeyboard}
+	cfg := timerConfig{Timeouts: map[string]int{}, Session: map[string]int{}, Display: map[string]string{}, VoucherChipEnabled: true, VoucherChipCode: defaultChipCode, OnScreenKeyboard: true, CameraSource: services.CameraDigicam}
+	keys := []string{keyVoucherChip, keyVoucherChipCode, keyFreeModeBackup, keyFreeDigitalOnly, keyRegistrationEnabled, keyOnScreenKeyboard, keyCameraSource}
 	for _, f := range timerFields {
 		cfg.Timeouts[f.JSON] = f.Def
 		keys = append(keys, f.Key)
@@ -115,6 +120,9 @@ func loadTimerConfig() (timerConfig, error) {
 	cfg.FreeDigitalOnly = values[keyFreeDigitalOnly] == "1"
 	cfg.RegistrationEnabled = values[keyRegistrationEnabled] == "1"
 	cfg.OnScreenKeyboard = values[keyOnScreenKeyboard] != "0"
+	if values[keyCameraSource] == services.CameraWebcam {
+		cfg.CameraSource = services.CameraWebcam
+	}
 	for _, f := range timerFields {
 		if n, err := strconv.Atoi(values[f.Key]); err == nil && n >= f.Min && n <= f.Max {
 			cfg.Timeouts[f.JSON] = n
@@ -263,12 +271,13 @@ func AdminUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		FreeDigitalOnly     *bool             `json:"freeDigitalOnly"`
 		RegistrationEnabled *bool             `json:"registrationEnabled"`
 		OnScreenKeyboard    *bool             `json:"onScreenKeyboard"`
+		CameraSource        *string           `json:"cameraSource"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		respondError(w, http.StatusBadRequest, "Body tidak valid")
 		return
 	}
-	if len(body.Timeouts) == 0 && len(body.Session) == 0 && len(body.Display) == 0 && body.VoucherChipEnabled == nil && body.VoucherChipCode == nil && body.FreeDigitalOnly == nil && body.RegistrationEnabled == nil && body.OnScreenKeyboard == nil {
+	if len(body.Timeouts) == 0 && len(body.Session) == 0 && len(body.Display) == 0 && body.VoucherChipEnabled == nil && body.VoucherChipCode == nil && body.FreeDigitalOnly == nil && body.RegistrationEnabled == nil && body.OnScreenKeyboard == nil && body.CameraSource == nil {
 		respondError(w, http.StatusBadRequest, "Tidak ada perubahan")
 		return
 	}
@@ -333,6 +342,13 @@ func AdminUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	if body.OnScreenKeyboard != nil {
 		strUpdates[keyOnScreenKeyboard] = strconv.Itoa(boolToInt(*body.OnScreenKeyboard))
 	}
+	if body.CameraSource != nil {
+		if *body.CameraSource != services.CameraDigicam && *body.CameraSource != services.CameraWebcam {
+			respondError(w, http.StatusBadRequest, "Kamera harus digicam atau webcam")
+			return
+		}
+		strUpdates[keyCameraSource] = *body.CameraSource
+	}
 	if err := upsertAppSettings(strUpdates); err != nil {
 		respondInternal(w, "update app_settings", err)
 		return
@@ -343,5 +359,16 @@ func AdminUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		respondInternal(w, "reload timer config", err)
 		return
 	}
+	services.SetCameraSource(cfg.CameraSource)
 	respondJSON(w, http.StatusOK, cfg)
+}
+
+// LoadCameraSource memasang kamera foto pilihan admin saat backend start.
+func LoadCameraSource() string {
+	cfg, err := loadTimerConfig()
+	if err != nil {
+		log.Printf("⚠️  baca pilihan kamera: %v — pakai digicam", err)
+	}
+	services.SetCameraSource(cfg.CameraSource)
+	return services.CameraSource()
 }

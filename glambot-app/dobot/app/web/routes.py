@@ -54,6 +54,7 @@ def create_app(runtime):
 
     @app.route("/detection")
     def api_detection():
+        runtime.note_booth_poll()
         d = runtime.detector.get_latest_detection() if runtime.detector else {}
         face = bool(d.get("face_detected"))
         progress = runtime.sequence_progress()

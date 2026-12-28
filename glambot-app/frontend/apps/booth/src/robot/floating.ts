@@ -1,5 +1,5 @@
 import { posedRobotSvg, robotSvg, GLYPHS } from '@photobooth/ui';
-import type { BoothScreen } from '@photobooth/shared';
+import type { BoothScreen } from '../booth-session/steps';
 import { voice } from '../voice';
 
 /**

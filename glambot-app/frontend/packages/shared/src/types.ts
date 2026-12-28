@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import type { SessionState } from './fsm';
 import type { EditParams } from './edit';
 import { editParamsSchema } from './edit';
 import type { PhotoTemplate } from './templates';
@@ -47,6 +46,8 @@ export interface PrintDTO {
   copies: number;
   error: string | null;
   userMessage: string | null;
+  /** The strip is saved on the Go session: a restart then opens the QR instead of printing it again (ADR 0005). */
+  stripSent?: boolean;
 }
 
 export interface GalleryDTO {
@@ -72,48 +73,12 @@ export interface RegistrationDTO {
   whatsapp?: string;
 }
 
-export interface SessionSnapshot {
-  id: string;
-  code: string;
-  status: SessionState;
-  quantity: number;
-  amount: number;
-  templateId: string | null;
-  createdAt: string;
-  paidAt: string | null;
-  expiresAt: string | null;
-  plan: SessionPlan;
-  payment: PaymentDTO | null;
-  photos: PhotoDTO[];
-  slots: SlotDTO[];
-  retakenAngles: number[];
-  /** Capture cursor (0-based angle / shot) while in the capture phase. */
-  capture: { angle: number | null; shot: number | null; retakeAngle: number | null };
-  print: PrintDTO | null;
-  gallery: GalleryDTO | null;
-  /**
-   * Registrasi typed before the package. Kept on the booth until the session is paid, then saved
-   * on the paid backend session; absent/null = none (switch off).
-   */
-  registration?: RegistrationDTO | null;
-  version: number;
-  updatedAt: string;
-}
-
-/** Response of session creation: includes the per-session secret used for subsequent calls. */
-export interface SessionCreated {
-  session: SessionSnapshot;
-  token: string;
-}
-
-export type CameraMode = 'browser' | 'server' | 'mock';
-
 export interface BoothConfig {
   pricing: Settings['pricing'];
   session: Settings['session'];
   timeouts: Settings['timeouts'];
   camera: Omit<Settings['camera'], 'digicamUrl' | 'gphoto2Bin' | 'captureCommand' | 'previewUrl'> & {
-    mode: CameraMode;
+    /** Live view of the DSLR the Go backend drives; none: a placeholder. */
     liveViewUrl: string | null;
   };
   templates: PhotoTemplate[];

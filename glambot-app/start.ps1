@@ -1,8 +1,8 @@
 <#
     Glambot Photo Booth - one-command launcher.
 
-    Nyalain backend (Go), booth (Vite), dobot (Python), dan admin (Vite) sekaligus
-    di satu window Windows Terminal (4 pane), lalu buka Chrome kiosk ke booth
+    Nyalain backend (Go), booth (Vite), dobot (Python), admin (Vite), dan service
+    webcam (Python) sekaligus di satu window Windows Terminal (5 pane), lalu buka Chrome kiosk ke booth
     dengan profil browser yang baru tiap start. Admin: http://localhost:5174/admin/
 
     Urutannya berantai -- backend -> dobot -> booth -- dan tiap pane nunggu
@@ -12,6 +12,8 @@
         dobot      nunggu :APP_PORT   -> baru python main.py
         booth      nunggu :APP_PORT + :PORT(dobot) -> baru npm run preview
         admin      langsung jalan (vite dev, proxy /api ke backend)
+        webcam     langsung jalan; webcam baru dibuka kalau admin memilih
+                   Kamera = Webcam (Pengaturan) dan backend meminta frame
 
     Booth defaultnya production: build lalu preview. Pakai `-Dev` untuk HMR.
 
@@ -30,12 +32,12 @@
         .\start.ps1 -NoPull         jangan ambil update dari main
 
     Parameter -Service dipakai internal: tiap pane manggil balik skrip ini
-    dengan -Service backend|frontend|dobot|admin. Jangan dipanggil manual.
+    dengan -Service backend|frontend|dobot|admin|webcam. Jangan dipanggil manual.
 #>
 
 [CmdletBinding()]
 param(
-    [ValidateSet('backend', 'frontend', 'dobot', 'admin')]
+    [ValidateSet('backend', 'frontend', 'dobot', 'admin', 'webcam')]
     [string] $Service,
 
     [switch] $Clean,
@@ -334,6 +336,11 @@ $DobotPort    = [int] (Get-EnvValue (Join-Path $DobotDir    '.env')       'PORT'
 $FrontendPort = 5173
 $AdminPort    = 5174
 
+# Service webcam (tools/webcam_digicam.py): kamera foto saat admin memilih Webcam.
+$WebcamUrl    = Get-EnvValue (Join-Path $BackendDir '.env') 'WEBCAM_BASE_URL' 'http://localhost:5514/api'
+$WebcamPort   = ([uri] $WebcamUrl).Port
+$WebcamIndex  = [int] (Get-EnvValue (Join-Path $BackendDir '.env') 'WEBCAM_INDEX' '0')
+
 # =========================================================================
 #  MODE PANE - dipanggil balik oleh window utama, satu service per pane
 # =========================================================================
@@ -398,6 +405,13 @@ if ($Service) {
             # ponytail: admin pakai vite dev (tanpa build). Pindah ke build+preview kalau dipakai di luar LAN.
             & $npm run dev -w @photobooth/admin -- --host 0.0.0.0
         }
+        'webcam' {
+            Set-Location $Root
+            Write-Host "=== WEBCAM (Python) :$WebcamPort ===" -ForegroundColor Blue
+            Write-Host '  dipakai kalau admin memilih Kamera = Webcam; webcam dibuka saat diminta.' -ForegroundColor DarkGray
+            $py = Join-Path $DobotDir 'venv\Scripts\python.exe'
+            & $py (Join-Path $Root 'tools\webcam_digicam.py') --port $WebcamPort --index $WebcamIndex
+        }
         'dobot' {
             Set-Location $DobotDir
             Write-Host "=== DOBOT (Python) :$DobotPort ===" -ForegroundColor Yellow
@@ -430,12 +444,12 @@ if ($Service) {
 }
 
 # =========================================================================
-#  MODE LAUNCHER - preflight, bersih-bersih, lalu spawn 4 pane
+#  MODE LAUNCHER - preflight, bersih-bersih, lalu spawn 5 pane
 # =========================================================================
 
 Write-Host ''
 Write-Host '  GLAMBOT PHOTO BOOTH' -ForegroundColor White
-Write-Host ("  backend :{0}   booth :{1}   dobot :{2}   admin :{3}" -f $BackendPort, $FrontendPort, $DobotPort, $AdminPort) -ForegroundColor DarkGray
+Write-Host ("  backend :{0}   booth :{1}   dobot :{2}   admin :{3}   webcam :{4}" -f $BackendPort, $FrontendPort, $DobotPort, $AdminPort, $WebcamPort) -ForegroundColor DarkGray
 Write-Host ''
 
 # --- 1. update kode dari main (sebelum apa pun, biar preflight & build lihat
@@ -487,6 +501,7 @@ Stop-Port -Port $BackendPort  -Label 'backend'
 Stop-Port -Port $FrontendPort -Label 'frontend'
 Stop-Port -Port $DobotPort    -Label 'dobot'
 Stop-Port -Port $AdminPort    -Label 'admin'
+Stop-Port -Port $WebcamPort   -Label 'webcam'
 
 # --- 4. cache
 
@@ -541,22 +556,24 @@ function Get-PaneCommand {
 
 $wt = Get-Command wt.exe -ErrorAction SilentlyContinue
 if ($wt) {
-    # backend kiri | booth kanan / dobot bawah | admin di samping dobot.
+    # backend kiri | booth kanan / dobot bawah | admin di samping dobot, webcam
+    # di bawah admin.
     # split-pane selalu memecah pane yang lagi fokus, dan fokus pindah ke pane
     # baru setelah split.
     $wtArgs = @(
         "-w new new-tab --title backend -d `"$BackendDir`" $(Get-PaneCommand 'backend')",
         "split-pane -V --title booth -d `"$FrontendDir`" $(Get-PaneCommand 'frontend')",
         "split-pane -H --title dobot -d `"$DobotDir`" $(Get-PaneCommand 'dobot')",
-        "split-pane -V --title admin -d `"$FrontendDir`" $(Get-PaneCommand 'admin')"
+        "split-pane -V --title admin -d `"$FrontendDir`" $(Get-PaneCommand 'admin')",
+        "split-pane -H --title webcam -d `"$Root`" $(Get-PaneCommand 'webcam')"
     ) -join ' ; '
 
     Start-Process -FilePath $wt.Source -ArgumentList $wtArgs
-    Write-Host '      Windows Terminal: 4 pane (backend | booth / dobot | admin)' -ForegroundColor DarkGray
+    Write-Host '      Windows Terminal: 5 pane (backend | booth / dobot | admin / webcam)' -ForegroundColor DarkGray
 } else {
     # Fallback kalau Windows Terminal tidak terpasang: 4 window biasa.
-    Write-Host '      wt.exe tidak ada -> pakai 4 window terpisah' -ForegroundColor DarkYellow
-    foreach ($s in @('backend', 'frontend', 'dobot', 'admin')) {
+    Write-Host '      wt.exe tidak ada -> pakai 5 window terpisah' -ForegroundColor DarkYellow
+    foreach ($s in @('backend', 'frontend', 'dobot', 'admin', 'webcam')) {
         Start-Process -FilePath $PSExe `
             -ArgumentList "-NoExit -NoProfile -ExecutionPolicy Bypass -File `"$self`" -Service $s$flags"
     }
@@ -619,6 +636,6 @@ $chromeArgs = @(
 
 Start-Process -FilePath $chrome -ArgumentList $chromeArgs
 Write-Host ''
-Write-Host ("      kiosk terbuka -> {0}  (profil bersih, keluar dengan Alt+F4)" -f $url) -ForegroundColor Green
+Write-Host ("      kiosk terbuka -> {0}  (profil bersih, keluar dengan Alt+F4 -- robot otomatis pulang)" -f $url) -ForegroundColor Green
 Write-Host ("      admin         -> http://localhost:{0}/admin/" -f $AdminPort) -ForegroundColor Green
 Write-Host ''
