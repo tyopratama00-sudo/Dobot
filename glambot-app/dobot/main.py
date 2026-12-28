@@ -82,6 +82,63 @@ if sys.platform == "win32":
 print("✅ Libraries loaded. Starting...", flush=True)
 
 
+# Event konsol yang berarti proses ini akan dibunuh Windows dalam ~5 detik:
+# jendela ditutup (Alt+F4 / tombol X), logoff, shutdown.
+_CTRL_CLOSE_EVENTS = {2, 5, 6}
+_console_handler = None   # referensi callback ctypes harus tetap hidup
+
+
+def spawn_parker():
+    """Jalankan app.robot.park sebagai proses yang terlepas dari konsol ini,
+    supaya tidak ikut mati saat jendela terminal ditutup. Log: logs/park.log."""
+    import os
+    import subprocess
+
+    here = os.path.dirname(os.path.abspath(__file__))
+    log_dir = os.path.join(here, "logs")
+    os.makedirs(log_dir, exist_ok=True)
+    log = open(os.path.join(log_dir, "park.log"), "a", encoding="utf-8")
+    base = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+    # Breakaway dulu, kalau terminal memasang job object yang membunuh anaknya;
+    # ditolak (job tanpa izin breakaway) → coba tanpa.
+    for flags in (base | subprocess.CREATE_BREAKAWAY_FROM_JOB, base):
+        try:
+            subprocess.Popen(
+                [sys.executable, "-m", "app.robot.park"],
+                cwd=here, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                creationflags=flags, close_fds=True,
+            )
+            return
+        except OSError:
+            continue
+    print("  [PARK] ✗ Gagal menjalankan app.robot.park", flush=True)
+
+
+def install_console_close_handler(runtime):
+    """Alt+F4 di terminal: robot jangan ditinggal di preset. Ctrl+C tidak
+    disentuh di sini; jalurnya tetap KeyboardInterrupt → runtime.stop()."""
+    global _console_handler
+    if sys.platform != "win32":
+        return
+    from ctypes import wintypes
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)
+    def handler(event):
+        if event not in _CTRL_CLOSE_EVENTS:
+            return False
+        try:
+            if runtime.hand_off_to_parker(spawn_parker):
+                print("\n  [!] Terminal ditutup — robot dipulangkan oleh app.robot.park "
+                      "(log: dobot/logs/park.log)", flush=True)
+        except Exception as e:
+            print(f"\n  [PARK ERROR] {e}", flush=True)
+        return False
+
+    _console_handler = handler
+    if not _kernel32.SetConsoleCtrlHandler(handler, True):
+        print("  ⚠ Handler tutup-terminal tidak terpasang — Alt+F4 bisa meninggalkan robot di preset")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Face Detection → Dobot Nova 5")
     parser.add_argument("--no-robot",  action="store_true", help="Vision only, no robot")
@@ -121,6 +178,7 @@ def main():
 
     # ── Hardware ─────────────────────────────────────────────────
     runtime.init_hardware()
+    install_console_close_handler(runtime)
 
     # ── Detector + face tracker ──────────────────────────────────
     if config.face_detection_enabled:

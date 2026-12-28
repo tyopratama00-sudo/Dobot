@@ -136,6 +136,10 @@ class Config:
     presence_area_pct: float
     presence_hold_sec: float
 
+    # Booth berhenti polling /detection selama sesi robot (Chrome ditutup):
+    # sesudah sekian detik robot dipulangkan ke home lalu servo off. 0 = mati.
+    booth_watchdog_sec: float
+
     backend_url: str
 
 
@@ -200,6 +204,8 @@ def load_config() -> Config:
         presence_motion_threshold=_get_int_default("PRESENCE_MOTION_THRESHOLD", 25),
         presence_area_pct=_get_float_default("PRESENCE_AREA_PCT", 0.8),
         presence_hold_sec=_get_float_default("PRESENCE_HOLD_SEC", 15.0),
+
+        booth_watchdog_sec=_get_float_default("BOOTH_WATCHDOG_SEC", 15.0),
 
         backend_url=_get_optional("BACKEND_URL"),
     )

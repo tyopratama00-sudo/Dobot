@@ -419,6 +419,19 @@ class DobotController:
         print("  [ROBOT] Disabled")
         return True
 
+    def release(self):
+        """Lepas koneksi TANPA Stop/Disable dan tanpa sambung ulang, supaya proses
+        lain (app.robot.park) bisa mengambil alih lengan yang masih menyala."""
+        self._closing = True
+        with self._lock:
+            if self.dashboard:
+                try:
+                    self.dashboard.close()
+                except OSError:
+                    pass
+            self.dashboard = None
+        self.connected = False
+
     def disconnect(self):
         self._closing = True
         if self.enabled:

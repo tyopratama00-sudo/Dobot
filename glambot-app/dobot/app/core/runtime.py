@@ -37,6 +37,10 @@ MODE_ACTIVE    = "active"
 MODE_DISABLING = "disabling"
 MODE_STOPPING  = "stopping"
 
+# Booth baru polling /detection sesudah hitung mundur Siap (bisa 30 detik lebih
+# sejak robot dinyalakan). Sebelum polling pertama, watchdog memakai batas ini.
+BOOTH_FIRST_POLL_GRACE_SEC = 90.0
+
 
 def apply_tunables(config, data: dict) -> set:
     """Clamp & set key tuning yang dikenal pada objek config. Key tak dikenal /
@@ -110,6 +114,57 @@ class Runtime:
         # enable). Booth tidak bisa menyimpulkannya dari state sequence: stop
         # mengembalikannya ke IDLE, sama seperti sesi yang belum mulai.
         self.session_stopped = False
+
+        # ── Watchdog booth: Chrome ditutup di tengah sesi → robot pulang ──
+        self._active_since  = None   # monotonic saat robot jadi aktif (homing selesai)
+        self._booth_seen_at = None   # monotonic polling /detection terakhir
+        self._watchdog_poll = 0.5
+        threading.Thread(target=self._watchdog_loop, daemon=True, name="booth_watchdog").start()
+
+    # ─────────────────────────────────────────────────────────────
+    #  Watchdog booth
+    # ─────────────────────────────────────────────────────────────
+    def note_booth_poll(self):
+        """Dipanggil tiap /detection: booth masih hidup dan mengamati robot."""
+        self._booth_seen_at = time.monotonic()
+
+    def booth_gone(self, now=None):
+        """True kalau robot aktif tapi booth sudah lama tidak polling."""
+        wd = getattr(self.config, "booth_watchdog_sec", 0) or 0
+        active_since = self._active_since
+        if wd <= 0 or self.robot_mode != MODE_ACTIVE or active_since is None:
+            return False
+        now = time.monotonic() if now is None else now
+        seen = self._booth_seen_at
+        if seen is not None and seen >= active_since:
+            return now - seen > wd
+        return now - active_since > max(wd, BOOTH_FIRST_POLL_GRACE_SEC)
+
+    def _watchdog_loop(self):
+        while self.running:
+            time.sleep(self._watchdog_poll)
+            if self.booth_gone():
+                print("  [WATCHDOG] Booth berhenti mengamati robot (Chrome ditutup?) "
+                      "— robot pulang ke initial pose lalu servo off")
+                self.request_disable()
+
+    # ─────────────────────────────────────────────────────────────
+    #  Konsol ditutup (Alt+F4 di terminal)
+    # ─────────────────────────────────────────────────────────────
+    def hand_off_to_parker(self, spawn):
+        """Windows hanya memberi ~5 detik sebelum proses ini dibunuh, kurang untuk
+        pulang ke home. Sequence dihentikan, koneksi robot dilepas tanpa Stop
+        atau Disable, lalu spawn() menjalankan app.robot.park di proses terpisah
+        yang menyelesaikan homing dan servo off. True kalau parker dijalankan."""
+        self.running = False
+        self.session_active = False
+        self.sequence.signal_stop()
+        if self.dry_run or not self.robot.connected:
+            return False
+        # Sesudah release semua perintah tracker/sequence yang tersisa jadi no-op.
+        self.robot.release()
+        spawn()
+        return True
 
     # ─────────────────────────────────────────────────────────────
     #  Wiring detector → tracker
@@ -236,6 +291,7 @@ class Runtime:
         if self.dry_run:
             self.session_stopped = False
             self.session_active = True
+            self._active_since = time.monotonic()
             self.robot_mode = MODE_ACTIVE
             self.notify_session_started(only)
             print("  [SESSION] ✓ Started (dry-run)")
@@ -291,6 +347,7 @@ class Runtime:
 
             with self._mode_lock:
                 if arrived and not self._mode_cancel.is_set():
+                    self._active_since = time.monotonic()
                     self.robot_mode = MODE_ACTIVE
                     self._mode_worker = None
                     print("  [SESSION] ✓ Started")
