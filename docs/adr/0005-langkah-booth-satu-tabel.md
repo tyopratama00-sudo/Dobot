@@ -10,6 +10,7 @@ Langkah bukan Status sesi. Backend Go tetap pemilik Status sesi (ADR 0004). Boot
 - Restart setelah strip terkirim ke Go langsung menuju QR tanpa mencetak ulang. Lebih baik satu cetakan hilang, yang bisa dicetak ulang staf dari admin, daripada strip tercetak dua kali.
 - Tahap kecil saat memotret dan proses render/cetak adalah data di dalam Langkah, bukan Langkah sendiri. Jumlahnya turun dari 31 state menjadi 18 Langkah.
 - Robot hanya mengamati dan melaporkan. Port robot mengirim event kecil (pose berganti, rana siap, foto tiba, urutan selesai), dan `BoothSession` menulis fase memotret ke snapshot lewat tabel. Batas waktu Memotret dan Retake adalah kolom tabel, sama seperti timeout, bukan timer di dalam port.
+- Suara masuk Langkah adalah kolom tabel. `BoothSession` memutarnya lewat port suara setiap kali Langkah berubah dan saat restart. Suara tombol ada di baris Langkah yang sama dan diputar saat tombol ditekan.
 
 ## Considered Options
 

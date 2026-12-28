@@ -23,7 +23,6 @@ vi.mock('./api/client', async () => ({
   newRequestId: () => 'req',
   onConnectivity: () => () => undefined,
 }));
-vi.mock('./camera/service', () => ({ getCamera: vi.fn(), cameraInstance: vi.fn() }));
 vi.mock('./robot/floating', () => ({ robot: { say: vi.fn() } }));
 vi.mock('./voice', () => ({ clipSeconds: () => 0, loadAudioUploads: vi.fn(), paymentQrCue: () => null, voice: vi.fn() }));
 

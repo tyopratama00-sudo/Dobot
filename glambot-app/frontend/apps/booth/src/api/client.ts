@@ -13,10 +13,11 @@ import { composeFrame } from '../compose';
 import { CALL_STAFF, customerFacingStatus, customerMessage, printProblem, SAVE_PROBLEM } from '../customer-error';
 import { preload } from '../capture-view';
 import { dobotWatcher } from '../robot/dobot';
-import { clipSeconds } from '../voice';
+import { clipSeconds, voice, voiceOnScreen } from '../voice';
+import { isFreeMode } from '../payment-mode';
 // ponytail: stickers live only in the booth store (not the session snapshot), so a booth reload drops them; add to SlotDTO/session if needed.
 import { get } from '../store';
-import { BoothSession, readSaved, type BackendPort, type KeyValueStorage } from '../booth-session/session';
+import { BoothSession, readSaved, type BackendPort, type KeyValueStorage, type VoicePort } from '../booth-session/session';
 import type { SessionCreated, SessionSnapshot } from '../booth-session/snapshot';
 import { isEnded, isUnpaid, withEdits, type BoothStep } from '../booth-session/steps';
 
@@ -210,6 +211,9 @@ const browserStorage: KeyValueStorage = {
   removeItem: (k) => localStorage.removeItem(k),
 };
 
+/** The booth speaker: a cue that cuts stops the clip playing; else it waits for it (voice.ts). */
+const speaker: VoicePort = { play: (cues, { cut }) => (cut ? voice(cues) : voiceOnScreen(cues)) };
+
 /** The Go side of the Langkah table's effects (`collectPhotos` is the Api's own `refreshPhotos`). */
 const goBackend: Omit<BackendPort, 'collectPhotos'> = {
   expireSession: (goId) => void go('PATCH', `/api/session/${goId}/status`, { status: 'expired' }).catch(() => undefined),
@@ -324,6 +328,8 @@ class Api {
     this.session = new BoothSession({
       backend: { ...goBackend, collectPhotos },
       robot,
+      voice: speaker,
+      free: () => isFreeMode(get().config),
       storage: browserStorage,
       templates: () => this.templates,
       packageSeconds: () => this.packageDurationSecs,
@@ -378,7 +384,7 @@ class Api {
       session: { ...d.session, shotsPerAngle: 1, ...this.plan },
       timeouts: { ...d.timeouts, ...appConfig.timeouts },
       // Go returns the Canon live view already mirrored.
-      camera: { ...camera, mirrorPreview: false, mode: 'server', liveViewUrl: '/api/robot/liveview' },
+      camera: { ...camera, mirrorPreview: false, liveViewUrl: '/api/robot/liveview' },
       templates: this.templates,
       angles: DEFAULT_ANGLES.map((a) => ({ id: a.id, name: a.name })),
       branding: { label: appConfig.display?.brandLabel || d.branding.label, welcomeChip: appConfig.display?.welcomeChip || d.branding.welcomeChip },
@@ -421,11 +427,11 @@ class Api {
    * (POST /api/session/{goId}/heartbeat): the Email Foto dispatcher waits for the strip of a
    * session the booth still shows, instead of treating it as stopped mid-way.
    */
-  async heartbeat(_body: unknown): Promise<{ ok: boolean; cameraFault: 'capture' | 'disconnect' | null }> {
+  async heartbeat(_body: unknown): Promise<{ ok: boolean }> {
     if (this.goId && this.snap && !isEnded(this.snap.status)) await go('POST', `/api/session/${this.goId}/heartbeat`, undefined, undefined, 5000).catch(() => undefined);
     // A Registrasi that could not be saved right after payment (backend unreachable) is retried here.
     await this.session.flushRegistration();
-    return { ok: true, cameraFault: null };
+    return { ok: true };
   }
 
   /* ---- session */

@@ -2,9 +2,9 @@ import { DEFAULT_TEMPLATES, type BoothConfig } from '@photobooth/shared';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 import { ModeSync } from './mode-sync';
-import { BoothSession, readSaved, type BackendPort, type RobotPort } from './session';
+import { BoothSession, readSaved, type BackendPort, type RobotPort, type VoicePort } from './session';
 import type { SessionSnapshot } from './snapshot';
-import { screenOf, type BoothStep, type RobotObservation } from './steps';
+import { screenOf, type BoothStep, type CustomerEvent, type RobotObservation } from './steps';
 
 /** Go backend as the booth sees it: records every call, answers at once unless told otherwise. */
 function fakeGo() {
@@ -79,6 +79,13 @@ function fakeRobot() {
   };
 }
 
+/** The booth's speaker: what it was told to play, `!` marking a cue that cuts what plays (else it queues). */
+function fakeVoice() {
+  const heard: string[] = [];
+  const port: VoicePort = { play: (cues, { cut }) => void heard.push(...cues.map((c) => (cut ? `!${c}` : c))) };
+  return { port, heard };
+}
+
 function memoryStorage() {
   const m = new Map<string, string>();
   return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k), m };
@@ -87,7 +94,7 @@ function memoryStorage() {
 const template = DEFAULT_TEMPLATES[0];
 
 /** What every BoothSession of these tests shares: one frame, a 10-minute package, no countdown clip. */
-const defaults = { templates: () => [template], packageSeconds: () => 600, countdownClipSeconds: async () => 0 };
+const defaults = { templates: () => [template], packageSeconds: () => 600, countdownClipSeconds: async () => 0, voice: fakeVoice().port };
 
 function snapshot(status: BoothStep, extra: Partial<SessionSnapshot> = {}): SessionSnapshot {
   const now = new Date().toISOString();
@@ -129,17 +136,29 @@ const photo = (angle: number) => ({
   createdAt: new Date().toISOString(),
 });
 
-function booth(status: BoothStep, extra: Partial<SessionSnapshot> = {}, ids: { goId?: string | null } = {}) {
+function booth(status: BoothStep, extra: Partial<SessionSnapshot> = {}, ids: { goId?: string | null; free?: boolean } = {}) {
   const go = fakeGo();
   const robot = fakeRobot();
   const storage = memoryStorage();
+  const voice = fakeVoice();
   /** Length of the countdown voice clip; 0: none. */
   const clip = { seconds: 0 };
-  const session = new BoothSession({ backend: go.backend, storage, ...defaults, countdownClipSeconds: async () => clip.seconds, robot: robot.port });
+  const session = new BoothSession({
+    backend: go.backend,
+    storage,
+    ...defaults,
+    countdownClipSeconds: async () => clip.seconds,
+    robot: robot.port,
+    voice: voice.port,
+    free: () => ids.free === true,
+  });
   session.start(snapshot(status, extra));
+  /** What the booth says after the Langkah it started in. */
+  const heard = voice.heard;
+  heard.length = 0;
   session.goId = ids.goId === undefined ? 'go-1' : ids.goId;
   session.orderId = extra.payment?.id ?? null;
-  return { session, go, robot, clip, storage, step: () => session.snapshot?.status };
+  return { session, go, robot, clip, storage, heard, step: () => session.snapshot?.status };
 }
 
 /** A QR waiting to be paid, as Go answered the payment request. */
@@ -1387,8 +1406,9 @@ function restart(b: { storage: ReturnType<typeof memoryStorage>; session?: Booth
   const go = fakeGo();
   const robot = fakeRobot();
   if (b.session?.snapshot) b.session.patch({}); // booth() sets the Go ids after the first save
-  const session = new BoothSession({ backend: go.backend, storage: b.storage, ...defaults, robot: robot.port, initial: readSaved(b.storage) });
-  return { session, go, robot, step: () => session.snapshot?.status };
+  const voice = fakeVoice();
+  const session = new BoothSession({ backend: go.backend, storage: b.storage, ...defaults, robot: robot.port, voice: voice.port, initial: readSaved(b.storage) });
+  return { session, go, robot, heard: voice.heard, step: () => session.snapshot?.status };
 }
 
 const paidAt = '2026-12-11T09:55:00.000Z';
@@ -1528,4 +1548,171 @@ test('boot drops the pb.session key the Node server left behind; only pb.glambot
   await session.dispatch({ type: 'cancel' });
 
   expect([...storage.m.keys()]).toEqual(['pb.glambot']);
+});
+
+/* ---- suara masuk Langkah */
+
+test('a Langkah on a new screen queues that screen voice behind what plays', async () => {
+  const b = booth('REGISTRATION', {}, { goId: null });
+
+  await b.session.dispatch({ type: 'register', name: 'Rina', email: 'rina@gmail.com' });
+
+  expect(b.heard).toEqual(['pay_mode', 'pay_qty']);
+});
+
+test('a Langkah on the screen the one before was on says nothing: the QR after the package', async () => {
+  const b = booth('SELECT_PRINT');
+
+  await created(b, b.session.beginPaymentAttempt());
+
+  expect(b.step()).toBe('WAITING_PAYMENT');
+  expect(b.heard).toEqual([]);
+});
+
+test('Lunas cuts in with pay_ok, though the pay screen stays', async () => {
+  const b = booth('WAITING_PAYMENT', { payment: pending() });
+  b.go.payment = [{ paid: true, status: 'paid' }];
+
+  await b.session.checkPayment();
+
+  expect(b.step()).toBe('PAYMENT_SUCCESS');
+  expect(b.heard).toEqual(['!pay_ok']);
+});
+
+test.each<['EXPIRED' | 'FAILED', string]>([
+  ['EXPIRED', '!pay_qr_expired'],
+  ['FAILED', '!pay_retry'],
+])('a QR that ends %s cuts in with %s', async (status, cue) => {
+  const b = booth('WAITING_PAYMENT', { payment: pending() });
+
+  await b.session.dispatch({ type: 'payment_failed', sessionId: 'b-1', orderId: 'o-1', status });
+
+  expect(b.step()).toBe('PAYMENT_FAILED');
+  expect(b.heard).toEqual([cue]);
+});
+
+test('in free mode the pay screen cuts in with pay_free as it opens, and says nothing more on it', async () => {
+  const b = booth('REGISTRATION', {}, { goId: null, free: true });
+
+  await b.session.dispatch({ type: 'register', name: 'Rina', email: 'rina@gmail.com' });
+  await created(b, b.session.beginPaymentAttempt(), { paid: true });
+
+  expect(b.step()).toBe('PAYMENT_SUCCESS');
+  expect(b.heard).toEqual(['!pay_free']);
+});
+
+test('Siap cuts in with the countdown, so it starts with the digits on screen', async () => {
+  const b = booth('FRAME_SELECTION', { paidAt });
+
+  await b.session.dispatch({ type: 'frame', templateId: template.id });
+
+  expect(b.heard).toEqual(['!countdown']);
+});
+
+test('the shoot ending opens Review with its voice', async () => {
+  const b = booth('ROBOT_MOVING', { paidAt, ...shot });
+
+  await b.session.dispatch({ type: 'angles_skipped', sessionId: 'b-1' });
+
+  expect(b.heard).toEqual(['review_show']);
+});
+
+test('a Review without one photo cuts in with err_general instead', async () => {
+  const b = booth('ROBOT_MOVING', { paidAt });
+
+  await b.session.dispatch({ type: 'angles_skipped', sessionId: 'b-1' });
+
+  expect(b.step()).toBe('REVIEW');
+  expect(b.heard).toEqual(['!err_general']);
+});
+
+test('a print that went out cuts in with print_done, then the QR opens with its voice', async () => {
+  const b = booth('FINAL_PREVIEW', toPrint);
+
+  await b.session.dispatch({ type: 'confirm' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(b.heard).toEqual(['print_wait', '!print_done']);
+
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(b.step()).toBe('QR_READY');
+  expect(b.heard).toEqual(['print_wait', '!print_done', 'qr_show']);
+});
+
+test('a digital-only package prints nothing and shows the QR while composing: no print_done, no second qr_show', async () => {
+  const b = booth('FINAL_PREVIEW', { ...toPrint, quantity: 0 });
+
+  await b.session.dispatch({ type: 'confirm' });
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect(b.step()).toBe('QR_READY');
+  expect(b.heard).toEqual(['qr_show']);
+});
+
+/* ---- suara tombol */
+
+test.each<[BoothStep, CustomerEvent['type'], string, Partial<SessionSnapshot>]>([
+  ['REVIEW', 'choose_frame', '!review_ok', shot],
+  ['PHOTO_SELECTION', 'photos', '!pick_ok', shot],
+  ['EDITING', 'edit_done', '!edit_ok', toPrint],
+])('in %s, pressing %s cuts in with %s at once', (status, button, cue, extra) => {
+  const b = booth(status, { paidAt, ...extra });
+
+  b.session.pressed(button);
+
+  expect(b.heard).toEqual([cue]);
+});
+
+test('a button without a voice says nothing', () => {
+  const b = booth('FRAME_SELECTION', { paidAt });
+
+  b.session.pressed('frame');
+
+  expect(b.heard).toEqual([]);
+});
+
+test('the button the table presses for a quiet customer has the voice a customer gets', () => {
+  const b = booth('REVIEW', { paidAt, ...shot });
+
+  b.session.pressed(b.session.timeoutEvent()!.type);
+
+  expect(b.heard).toEqual(['!review_ok']);
+});
+
+/* ---- suara saat kunjungan mulai dan saat restart */
+
+test.each<[boolean, BoothStep, string[]]>([
+  [false, 'REGISTRATION', ['reg_show']],
+  [false, 'SELECT_PRINT', ['pay_mode', 'pay_qty']],
+  [true, 'SELECT_PRINT', ['!pay_free']],
+])('a new visit (free mode %s) opening on %s says %s', (free, status, cues) => {
+  const voice = fakeVoice();
+  const session = new BoothSession({ backend: fakeGo().backend, storage: memoryStorage(), ...defaults, robot: fakeRobot().port, voice: voice.port, free: () => free });
+
+  session.start(snapshot(status));
+
+  expect(voice.heard).toEqual(cues);
+});
+
+test('a restart says nothing until the booth shows the visit again; then its Langkah speaks as on entering it, once', () => {
+  const r = restart(booth('PAYMENT_SUCCESS', { paidAt }));
+  expect(r.heard).toEqual([]);
+
+  r.session.resume();
+  r.session.resume();
+
+  expect(r.heard).toEqual(['!pay_ok']);
+});
+
+test.each<[string, BoothStep, Partial<SessionSnapshot>, string[]]>([
+  ['the QR waiting to be paid', 'WAITING_PAYMENT', { payment: pending() }, ['pay_mode', 'pay_qty']],
+  ['an expired QR', 'PAYMENT_FAILED', { payment: { ...pending(), status: 'EXPIRED' } }, ['!pay_qr_expired']],
+  ['Memotret, now Siap again', 'ROBOT_MOVING', { paidAt }, ['!countdown']],
+  ['a Review without photos', 'REVIEW', { paidAt }, ['!err_general']],
+  ['a strip Go already has, now the QR', 'COMPOSING', { paidAt, ...toPrint, print: { jobId: '', status: 'COMPLETED', progress: 100, copies: 1, error: null, userMessage: null, stripSent: true } }, ['qr_show']],
+])('a restart in %s says what entering it says', (_name, status, extra, cues) => {
+  const r = restart(booth(status, extra));
+
+  r.session.resume();
+
+  expect(r.heard).toEqual(cues);
 });

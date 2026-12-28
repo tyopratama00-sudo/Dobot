@@ -73,14 +73,12 @@ export interface RegistrationDTO {
   whatsapp?: string;
 }
 
-export type CameraMode = 'browser' | 'server' | 'mock';
-
 export interface BoothConfig {
   pricing: Settings['pricing'];
   session: Settings['session'];
   timeouts: Settings['timeouts'];
   camera: Omit<Settings['camera'], 'digicamUrl' | 'gphoto2Bin' | 'captureCommand' | 'previewUrl'> & {
-    mode: CameraMode;
+    /** Live view of the DSLR the Go backend drives; none: a placeholder. */
     liveViewUrl: string | null;
   };
   templates: PhotoTemplate[];

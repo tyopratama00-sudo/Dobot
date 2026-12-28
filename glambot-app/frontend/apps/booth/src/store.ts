@@ -31,8 +31,6 @@ export interface BoothState {
   config: BoothConfig | null;
   health: HealthState | null;
   online: boolean;
-  cameraState: string;
-  cameraError: string | null;
 
   session: SessionSnapshot | null;
   /** welcome → pay ninja animation in progress */
@@ -70,8 +68,6 @@ export const useBooth = create<BoothState>(() => ({
   config: null,
   health: null,
   online: true,
-  cameraState: 'disconnected',
-  cameraError: null,
   session: null,
   entering: false,
   qty: 1,

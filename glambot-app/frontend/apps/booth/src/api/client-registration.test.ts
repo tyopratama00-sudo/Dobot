@@ -12,6 +12,15 @@ function booth({ free = false, registration = true, saved = null as unknown }) {
     setItem: (k: string, v: string) => void store.set(k, v),
     removeItem: (k: string) => void store.delete(k),
   });
+  // The booth speaks on each Langkah; here it has no speaker.
+  vi.stubGlobal(
+    'Audio',
+    class {
+      addEventListener() {}
+      play = async () => undefined;
+      pause() {}
+    },
+  );
   const registrations: { url: string; body: unknown }[] = [];
   const goSession = { id: 'go-1', final_price: free ? 0 : 50000, status: free ? 'paid' : 'pending_payment', expires_at: new Date(Date.now() + 3e5).toISOString() };
   vi.stubGlobal(

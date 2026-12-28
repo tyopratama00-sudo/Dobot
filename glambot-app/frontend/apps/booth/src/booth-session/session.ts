@@ -2,15 +2,19 @@ import type { PhotoTemplate, RegistrationDTO } from '@photobooth/shared';
 
 import type { SessionSnapshot } from './snapshot';
 import {
+  buttonVoiceOf,
   captureLimitOf,
   decide,
   fromOldNames,
   isEnded,
   restartOf,
   robotOn,
+  screenOf,
   switchModeAllowed,
   timeoutOf,
+  voiceOf,
   type BoothEvent,
+  type BoothScreen,
   type CustomerEvent,
   type Decision,
   type Effect,
@@ -61,6 +65,12 @@ export interface RobotPort {
   watch(shoot: { retakeAngle: number | null }, report: (o: RobotObservation) => Promise<unknown>): () => void;
 }
 
+/** The booth's speaker. */
+export interface VoicePort {
+  /** Play `cues` in order; `cut` stops the clip playing (and drops those waiting), else they wait for it. */
+  play(cues: string[], o: { cut: boolean }): void;
+}
+
 /** Go order states that end a QR without payment. */
 const GO_ORDER_FAILED = new Set(['failed', 'expired', 'cancel', 'deny']);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -105,6 +115,9 @@ export function readSaved(storage: KeyValueStorage): Saved | null {
 interface Options {
   backend: BackendPort;
   robot: RobotPort;
+  voice: VoicePort;
+  /** Admin Free Mode is on (the pay screen is the free page). */
+  free?: () => boolean;
   storage: KeyValueStorage;
   templates: () => PhotoTemplate[];
   /** Length of the package the booth sells, in seconds. */
@@ -142,6 +155,8 @@ export class BoothSession {
   private paymentRequests = 0;
   private queue: Promise<unknown> = Promise.resolve();
   private listeners = new Set<(s: SessionSnapshot) => void>();
+  /** Loaded from a restart and not shown yet: its Langkah speaks once the booth shows it (`resume`). */
+  private unannounced = false;
 
   constructor(private readonly opts: Options) {
     try {
@@ -155,6 +170,7 @@ export class BoothSession {
       this.goId = opts.initial.goId;
       this.orderId = opts.initial.orderId;
       this.pendingRegistration = opts.initial.pendingRegistration ?? null;
+      this.unannounced = true;
       const t = restartOf(this.snapshot);
       if (t) {
         this.patch({ ...t.patch, status: t.to });
@@ -163,11 +179,24 @@ export class BoothSession {
     }
   }
 
-  /** A new visit replaces whatever was held. */
+  /** A new visit replaces whatever was held; its first Langkah speaks as the welcome screen gives way to it. */
   start(snap: SessionSnapshot): SessionSnapshot {
     this.endShoot();
+    this.unannounced = false;
     this.snapshot = snap;
-    return this.patch({});
+    const s = this.patch({});
+    this.say(null);
+    return s;
+  }
+
+  /**
+   * The booth shows the visit it restarted with (boot): its Langkah speaks as on entering it.
+   * Not before, since the booth loads its voice clips first. Once; nothing after no restart.
+   */
+  resume() {
+    if (!this.unannounced || !this.snapshot) return;
+    this.unannounced = false;
+    this.say(null);
   }
 
   private ctx(): StepContext {
@@ -181,6 +210,15 @@ export class BoothSession {
     clearTimeout(this.limit);
     const ms = captureLimitOf(s, this.ctx());
     if (ms !== null) this.limit = setTimeout(() => void this.dispatch({ type: 'capture_limit', sessionId: s.id }), ms);
+  }
+
+  /**
+   * Suara masuk Langkah, from a Langkah shown on `from`. Played after subscribers saw the new
+   * snapshot, so it follows what the screen itself says on it (as the screen's own voice did).
+   */
+  private say(from: BoothScreen | null) {
+    const v = voiceOf(this.snapshot!, from, this.opts.free?.() ?? false);
+    if (v) this.opts.voice.play(v.cues, { cut: v.cut === true });
   }
 
   /** No shoot any more: stop watching the robot and drop its time limit. */
@@ -240,6 +278,15 @@ export class BoothSession {
     return next === null ? null : 'to' in next ? { type: 'timeout' } : next;
   }
 
+  /**
+   * The customer pressed `button` (or the table pressed it for a quiet one, `timeoutEvent`): its voice
+   * cuts in at once, while the screen shows the press, before the event is dispatched.
+   */
+  pressed(button: CustomerEvent['type']) {
+    const cue = this.snapshot && buttonVoiceOf(this.snapshot.status, button);
+    if (cue) this.opts.voice.play([cue], { cut: true });
+  }
+
   /** One event at a time, so a double tap sees the Langkah the first tap left. */
   dispatch(e: BoothEvent): Promise<{ outcome: Outcome; snapshot: SessionSnapshot | null }> {
     const run = this.queue.then(() => this.run(e));
@@ -273,7 +320,10 @@ export class BoothSession {
     // A message of a failed effect stays only until the Langkah moves on.
     const notice = start.notice && t.to !== start.status ? { notice: null } : {};
     const snapshot = this.patch({ ...notice, ...t.patch, status: t.to });
-    if (t.to !== start.status) this.entered(start.status);
+    if (t.to !== start.status) {
+      this.entered(start.status);
+      this.say(screenOf(start));
+    }
     for (const fx of t.after ?? []) void this.effect(fx, goId);
     return { outcome: 'changed', snapshot };
   }
@@ -317,6 +367,8 @@ export class BoothSession {
         return this.galleryLinks(goId);
       case 'disableRobot':
         return backend.disableRobot();
+      case 'say':
+        return this.opts.voice.play(fx.voice.cues, { cut: fx.voice.cut === true });
     }
   }
 

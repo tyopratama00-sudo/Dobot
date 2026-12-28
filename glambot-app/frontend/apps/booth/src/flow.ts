@@ -18,7 +18,6 @@ import type { SessionSnapshot } from './booth-session/snapshot';
 import type { BoothStep, CustomerEvent } from './booth-session/steps';
 import { api, ApiError, NetworkError, newRequestId, onConfigOutdated, onConnectivity, type TimeoutCommand } from './api/client';
 import { CALL_STAFF, customerMessage, NO_PHOTOS_PROBLEM } from './customer-error';
-import { getCamera, cameraInstance } from './camera/service';
 import { robot } from './robot/floating';
 import { loadAudioUploads, paymentQrCue, voice } from './voice';
 import { showCapture, stopCapture } from './capture-view';
@@ -77,10 +76,6 @@ export async function boot() {
     } as Partial<BoothState>);
     return;
   }
-  const cam = getCamera(config.camera);
-  cam.onStatus((st) => set({ cameraState: st.state, cameraError: st.lastError ?? null }));
-  if (config.camera.mode === 'browser') void cam.start().catch(() => undefined);
-
   onConnectivity((online) => {
     set({ online });
     if (online) void resync();
@@ -94,8 +89,6 @@ export async function boot() {
   setInterval(() => {
     const s = get();
     if (!s.session) void refreshHealth();
-    const c = cameraInstance();
-    if (c && c.mode === 'browser' && s.cameraState === 'error' && !s.session) void c.start().catch(() => undefined);
   }, 15000);
   setInterval(() => void heartbeat(), 10000);
   void heartbeat();
@@ -113,14 +106,8 @@ export async function refreshHealth() {
 
 async function heartbeat() {
   const s = get();
-  const cam = cameraInstance();
   try {
-    const r = await api.heartbeat({
-      camera: cam?.mode === 'browser' ? { state: s.cameraState, model: cam.status().model, error: s.cameraError ?? undefined } : undefined,
-      screen: currentScreen(s),
-      sessionId: s.session?.id ?? null,
-    });
-    cam?.setFault(r.cameraFault);
+    await api.heartbeat({ screen: currentScreen(s), sessionId: s.session?.id ?? null });
   } catch {
     /* offline */
   }
@@ -132,6 +119,7 @@ async function recover() {
   if (!session) return;
   subscribe();
   applySnapshot(session, true);
+  api.booth.resume();
 }
 
 function subscribe() {
@@ -198,8 +186,8 @@ function onEnterState(prevStatus: BoothStep | null, next: SessionSnapshot, patch
     case 'REVIEW':
       // Robot or camera failed: there is nothing to pick, so frame/photo selection would wait forever.
       if (next.status === 'REVIEW' && activePhotos(next.photos).length === 0) {
+        // Review's voice in the Langkah table is err_general here.
         patch.clientError = { code: 'NO_PHOTOS', message: NO_PHOTOS_PROBLEM.message };
-        voice('err_general');
         const t = tok;
         setTimeout(() => t === tok && resetToWelcome(), NO_PHOTOS_RESET_MS);
         break;
@@ -280,14 +268,15 @@ export async function startSession() {
   // Admin may have swapped clips since boot; the rest of the session uses the new list.
   void loadAudioUploads();
   const t = tok;
-  const anim = new Promise((r) => setTimeout(r, 1900));
+  // The visit starts as the welcome animation ends, so its first Langkah speaks as its screen opens.
+  await new Promise((r) => setTimeout(r, 1900));
+  if (t !== tok) return;
   try {
     const r = await api.createSession();
     if (t !== tok) return;
     subscribe();
     applySnapshot(r.session);
   } catch (e) {
-    await anim;
     set({ entering: false, payBusy: false, session: null });
     api.clear();
     if (e instanceof ApiError && e.code === 'MAINTENANCE') await refreshHealth();
@@ -298,8 +287,7 @@ export async function startSession() {
     }
     return;
   }
-  await anim;
-  if (t === tok) set({ entering: false });
+  set({ entering: false });
 }
 
 /** The free page was asked to pay: the table dropped the QR; tell the customer and load the new prices. */
@@ -517,21 +505,21 @@ export function skipSession() {
 }
 
 /**
- * What a customer button says and shows before its event is sent. A quiet customer the Langkah
- * table moves on (timeout) gets the same, for the button the table presses for them.
+ * What a customer button shows before its event is sent; its voice is the Langkah table's. A quiet
+ * customer the Langkah table moves on (timeout) gets the same, for the button the table presses for them.
  */
-const BUTTONS: Partial<Record<CustomerEvent['type'], { busy: string; voice?: string; say: string; pose: string }>> = {
-  choose_frame: { busy: 'frames', voice: 'review_ok', say: 'Pilih fotonya, yuk!', pose: 'point' },
+const BUTTONS: Partial<Record<CustomerEvent['type'], { busy: string; say: string; pose: string }>> = {
+  choose_frame: { busy: 'frames', say: 'Pilih fotonya, yuk!', pose: 'point' },
   frame: { busy: 'frame', say: 'Siap foto!', pose: 'cam' },
-  photos: { busy: 'photos', voice: 'pick_ok', say: 'Saatnya edit!', pose: 'point' },
-  edit_done: { busy: 'edit_done', voice: 'edit_ok', say: 'Hampir selesai!', pose: 'cheer' },
+  photos: { busy: 'photos', say: 'Saatnya edit!', pose: 'point' },
+  edit_done: { busy: 'edit_done', say: 'Hampir selesai!', pose: 'cheer' },
 };
 
 /** Press a customer button: its voice and robot, then `sendIt` (guarded against double taps). */
 function press(type: CustomerEvent['type'], sendIt: () => Promise<unknown>) {
   const b = BUTTONS[type];
   if (!b) return void guard(type, sendIt);
-  if (b.voice) voice(b.voice);
+  api.booth.pressed(type);
   robot.rbNav(b.say, b.pose, () => void guard(b.busy, sendIt));
 }
 

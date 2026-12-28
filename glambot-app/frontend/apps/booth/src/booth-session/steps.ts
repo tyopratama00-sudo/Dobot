@@ -122,7 +122,9 @@ export type Effect =
   /** Ask Go for the QR target of a strip it already has, then `gallery_ready`. */
   | { type: 'galleryLinks' }
   /** Fire and forget. */
-  | { type: 'disableRobot' };
+  | { type: 'disableRobot' }
+  /** Say something on an event that keeps the Langkah (a print that went out). */
+  | { type: 'say'; voice: Voice };
 
 export interface Transition {
   to: BoothStep;
@@ -176,7 +178,47 @@ interface Row {
   ended?: true;
   /** Saat timeout: the button the quiet customer is taken to press, or a Transition when there is none; none ignores it. */
   timeout?: (s: SessionSnapshot, ctx: StepContext) => CustomerEvent | Transition;
+  /** Suara tombol: said the moment the customer presses the button (or the table presses it for them), before its event. */
+  buttonVoice?: Partial<Record<CustomerEvent['type'], string>>;
+  /** Suara masuk Langkah, played on entering it (and on a restart in it); none: the voice of its screen, when the screen is new. */
+  voice?: (s: SessionSnapshot, v: VoiceContext) => Voice | null;
 }
+
+/** What the booth says: `cut` stops the clip playing, else it waits for it. */
+export type Voice = { cues: string[]; cut?: boolean };
+
+export interface VoiceContext {
+  /** Admin Free Mode: the pay screen is the free page. */
+  free: boolean;
+  /** The Langkah before was on another screen (or there was none). */
+  newScreen: boolean;
+}
+
+/** The voice of a screen, queued as it opens. */
+const SCREEN_VOICE: Partial<Record<BoothScreen, string[]>> = {
+  pay: ['pay_mode', 'pay_qty'],
+  register: ['reg_show'],
+  review: ['review_show'],
+  tpl: ['tpl_type'],
+  pick: ['pick_show'],
+  edit: ['edit_show'],
+  final: ['final_show'],
+  print: ['print_wait'],
+  qr: ['qr_show'],
+  thanks: ['thanks'],
+  error: ['err_general'],
+};
+
+const screenVoice = (s: SessionSnapshot, v: VoiceContext): Voice | null => {
+  const cues = v.newScreen ? SCREEN_VOICE[screenOf(s)] : undefined;
+  return cues ? { cues } : null;
+};
+
+/** On the pay screen: the free page cuts in with pay_free as it opens and says nothing more; else `paid`. */
+const payVoice =
+  (paid: (s: SessionSnapshot, v: VoiceContext) => Voice | null = screenVoice) =>
+  (s: SessionSnapshot, v: VoiceContext): Voice | null =>
+    v.free ? (v.newScreen ? { cues: ['pay_free'], cut: true } : null) : paid(s, v);
 
 function templateFor(s: SessionSnapshot, templates: PhotoTemplate[]): PhotoTemplate {
   const n = activePhotos(s.photos).length;
@@ -231,6 +273,9 @@ const paymentRequested = (_s: SessionSnapshot, e: Extract<BoothEvent, { type: 'p
 /** Only the QR on screen can be paid; a confirmation for a replaced one is stale. */
 const paymentConfirmed: Handler<'payment_confirmed'> = (s, e) =>
   s.payment?.id === e.orderId ? { to: 'PAYMENT_SUCCESS', patch: { paidAt: e.at, payment: { ...s.payment, status: 'PAID', paidAt: e.at } } } : null;
+
+/** Said when the print went out; a digital-only package prints nothing. */
+const printDoneCue = (quantity: number) => (quantity > 0 ? 'print_done' : null);
 
 const printing = (s: SessionSnapshot, p: Partial<NonNullable<SessionSnapshot['print']>>) => ({ ...s.print!, ...p });
 
@@ -298,6 +343,7 @@ const TABLE: Record<BoothStep, Row> = {
   },
   SELECT_PRINT: {
     screen: 'pay',
+    voice: payVoice(),
     timeout: () => ({ type: 'cancel' }),
     on: { cancel, payment_created: paymentCreated },
     already: ['register'],
@@ -306,6 +352,7 @@ const TABLE: Record<BoothStep, Row> = {
   },
   WAITING_PAYMENT: {
     screen: 'pay',
+    voice: payVoice(),
     timeout: () => ({ type: 'cancel' }),
     on: {
       cancel,
@@ -318,6 +365,7 @@ const TABLE: Record<BoothStep, Row> = {
   },
   PAYMENT_FAILED: {
     screen: 'pay',
+    voice: payVoice((s) => ({ cues: [s.payment?.status === 'EXPIRED' ? 'pay_qr_expired' : 'pay_retry'], cut: true })),
     timeout: () => ({ type: 'cancel' }),
     on: {
       cancel,
@@ -344,6 +392,7 @@ const TABLE: Record<BoothStep, Row> = {
   IDLE: { screen: 'welcome', ended: true },
   PAYMENT_SUCCESS: {
     screen: 'pay',
+    voice: payVoice(() => ({ cues: ['pay_ok'], cut: true })),
     // Paid: pick the frame first; its slot ratio drives the capture preview.
     // A Registrasi that cannot be saved now is sent again by the heartbeat.
     on: { begin: () => ({ to: 'FRAME_SELECTION', after: [{ type: 'flushRegistration' }] }) },
@@ -358,6 +407,8 @@ const TABLE: Record<BoothStep, Row> = {
   },
   READY: capture({
     screen: 'ready',
+    // Cuts pay_ok: the countdown must start with the digits on screen.
+    voice: (_s, v) => (v.newScreen ? { cues: ['countdown'], cut: true } : null),
     restart: toReady,
     on: { move: (s, e) => ({ to: 'ROBOT_MOVING', patch: { capture: { ...s.capture, angle: e.angle, shot: 0, phase: 'move', shutterAt: null, message: '' } }, after: [{ type: 'watchRobot' }] }) },
     already: ['begin', 'frame'],
@@ -367,7 +418,10 @@ const TABLE: Record<BoothStep, Row> = {
   ROBOT_MOVING: watched({ already: ['move'], restart: toReady, captureLimit: (_s, ctx) => (ctx.packageSeconds + 60) * 1000 }),
   REVIEW: {
     screen: 'review',
+    // No photo to pick (robot or camera failed): the booth apologises instead (NO_PHOTOS).
+    voice: (s, v) => (activePhotos(s.photos).length === 0 ? { cues: ['err_general'], cut: true } : screenVoice(s, v)),
     timeout: () => ({ type: 'choose_frame' }),
+    buttonVoice: { choose_frame: 'review_ok' },
     already: ['angles_skipped'],
     on: {
       retake: (s, e) =>
@@ -403,6 +457,7 @@ const TABLE: Record<BoothStep, Row> = {
   PHOTO_SELECTION: {
     screen: 'pick',
     // Like the Pilihkan button: a random pick, spread over the poses.
+    buttonVoice: { photos: 'pick_ok' },
     timeout: (s, ctx) => ({ type: 'photos', photoIds: randomPick(activePhotos(s.photos), templateFor(s, ctx.templates).photoCount) }),
     on: {
       // A photo picked again keeps the edit it had.
@@ -419,6 +474,7 @@ const TABLE: Record<BoothStep, Row> = {
     screen: 'edit',
     // The edits made so far are already on the snapshot (the edit screen saves them first).
     timeout: () => ({ type: 'edit_done', slots: [] }),
+    buttonVoice: { edit_done: 'edit_ok' },
     on: {
       edit_done: (s, e) => ({ to: 'FINAL_PREVIEW', patch: { slots: withEdits(s.slots, e.slots) } }),
       auto_complete: toRendering,
@@ -445,7 +501,11 @@ const TABLE: Record<BoothStep, Row> = {
       composed: (s) =>
         s.print?.stripSent ? null : { to: 'COMPOSING', patch: { print: printing(s, s.quantity > 0 ? { status: 'PRINTING', progress: 30, stripSent: true } : { stripSent: true }) } },
       render_failed: (s, e) => ({ to: 'ERROR', patch: { print: printing(s, { status: 'FAILED', error: e.error, userMessage: e.userMessage }) } }),
-      printed: (s) => (s.print?.status === 'PRINTING' ? { to: 'COMPOSING', patch: { print: printing(s, { status: 'COMPLETED', progress: 100 }) } } : null),
+      printed: (s) => {
+        if (s.print?.status !== 'PRINTING') return null;
+        const cue = printDoneCue(s.quantity);
+        return { to: 'COMPOSING', patch: { print: printing(s, { status: 'COMPLETED', progress: 100 }) }, after: cue ? [{ type: 'say', voice: { cues: [cue], cut: true } }] : [] };
+      },
       // Raw printer error stays in print.error for staff; the customer gets plain words.
       print_failed: (s, e) =>
         s.print?.status === 'PRINTING' ? { to: 'COMPOSING', patch: { print: printing(s, { status: 'FAILED', error: e.error, userMessage: e.userMessage }) } } : null,
@@ -466,6 +526,17 @@ function rowOf(step: string): Row | undefined {
 export function screenOf(s: SessionSnapshot): BoothScreen {
   if (s.status === 'COMPOSING' && s.quantity === 0) return 'qr';
   return rowOf(s.status)?.screen ?? 'welcome';
+}
+
+/** Suara masuk Langkah of `s`, entered from a Langkah on `from` (null: none on screen before, as after a restart). */
+export function voiceOf(s: SessionSnapshot, from: BoothScreen | null, free: boolean): Voice | null {
+  const v = { free, newScreen: from !== screenOf(s) };
+  return (rowOf(s.status)?.voice ?? screenVoice)(s, v);
+}
+
+/** Suara tombol of `button` in this Langkah; null: it has none. */
+export function buttonVoiceOf(step: BoothStep, button: CustomerEvent['type']): string | null {
+  return rowOf(step)?.buttonVoice?.[button] ?? null;
 }
 
 /** Admin may switch the payment mode in this Langkah (none: the booth is idle). */

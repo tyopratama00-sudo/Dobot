@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useBooth } from '../store';
-import { cameraInstance } from '../camera/service';
 
 /**
  * Polls single JPEG frames (glambot GET /api/robot/liveview) into a canvas.
@@ -41,10 +40,8 @@ const delay = (w: number) => `-${((Date.now() / 1000) % w).toFixed(2)}s`;
 /**
  * prototype cam(): the camera container. Only the live view, slot mask and
  * flash sit inside; LIVE badge, countdown and status live outside the preview.
- * Production: shows the REAL live view —
- *  - webcam: <video> from getUserMedia
- *  - DSLR via server driver: MJPEG <img>
- *  - mock camera: the prototype's animated gradient + silhouette placeholder
+ * Shows the live view of the DSLR the Go backend drives; without one, the
+ * prototype's animated gradient + silhouette placeholder.
  * Fit (cover/contain), mirror and rotation come from configuration; the aspect
  * ratio is never distorted.
  */
@@ -103,16 +100,13 @@ function SlotMask({ w, h, ratio }: { w: number; h: number; ratio: number }) {
 
 function CamBox({ children, style, hole }: { children?: ReactNode; style?: CSSProperties; hole?: number }) {
   const cfg = useBooth((s) => s.config?.camera);
-  const camState = useBooth((s) => s.cameraState);
   const shotUrl = useBooth((s) => s.capture.shotUrl);
   const boxRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const videoRef = useRef<HTMLVideoElement>(null);
   const [box, setBox] = useState({ w: 0, h: 0 });
   const [delays] = useState(() => ({ d20: delay(20), d9: delay(9) }));
 
-  const mode = cfg?.mode ?? 'mock';
-  const live = mode === 'browser' ? ['ready', 'previewing', 'capturing'].includes(camState) : true;
+  const liveViewUrl = cfg?.liveViewUrl;
 
   useLayoutEffect(() => {
     const el = boxRef.current;
@@ -123,15 +117,7 @@ function CamBox({ children, style, hole }: { children?: ReactNode; style?: CSSPr
     return () => ro.disconnect();
   }, []);
 
-  useEffect(() => {
-    if (mode !== 'browser') return;
-    const cam = cameraInstance();
-    cam?.attachVideo(videoRef.current);
-    void cam?.start().catch(() => undefined);
-    return () => cam?.attachVideo(null);
-  }, [mode]);
-
-  useJpegPollCanvas(mode === 'server' ? cfg?.liveViewUrl : null, canvasRef);
+  useJpegPollCanvas(liveViewUrl, canvasRef);
 
   const rot = cfg?.previewRotation ?? 0;
   const sideways = rot === 90 || rot === 270;
@@ -143,17 +129,14 @@ function CamBox({ children, style, hole }: { children?: ReactNode; style?: CSSPr
 
   return (
     <div className="cam" style={style} ref={boxRef}>
-      {mode === 'browser' ? (
-        // Always mounted: the stream is re-attached transparently after a reconnect.
-        <video ref={videoRef} className={`lv ${fit}`} style={{ ...mediaStyle, visibility: live ? 'visible' : 'hidden' }} autoPlay muted playsInline />
-      ) : mode === 'server' && cfg?.liveViewUrl ? (
+      {liveViewUrl ? (
         // Canvas, not <img src=mjpeg>: Chrome leaves stale overlay pixels (countdown digits) on MJPEG images.
         // While the DSLR shoots no frames arrive, so the last frame simply stays.
         <canvas ref={canvasRef} className={`lv ${fit}`} style={mediaStyle} />
       ) : null}
       {shotUrl ? <img className={`lv ${fit}`} src={shotUrl} alt="" draggable={false} /> : null}
       {hole ? <SlotMask w={box.w} h={box.h} ratio={hole} /> : null}
-      {(mode === 'browser' && !live) || mode === 'mock' || (mode === 'server' && !cfg?.liveViewUrl) ? (
+      {!liveViewUrl ? (
         <>
           <div className="b1" style={{ animationDelay: delays.d20 }} />
           <div className="b2" style={{ animationDelay: delays.d20 }} />
@@ -172,11 +155,8 @@ function CamBox({ children, style, hole }: { children?: ReactNode; style?: CSSPr
 
 /** LIVE badge, shown outside the preview so nothing covers the photo area. */
 export function LiveChip() {
-  const mode = useBooth((s) => s.config?.camera.mode ?? 'mock');
-  const camState = useBooth((s) => s.cameraState);
-  const live = mode === 'browser' ? ['ready', 'previewing', 'capturing'].includes(camState) : true;
   return (
-    <div className={`chip live-chip ${live ? '' : 'off'}`}>
+    <div className="chip live-chip">
       <i aria-hidden />
       LIVE
     </div>
