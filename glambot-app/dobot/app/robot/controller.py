@@ -39,6 +39,10 @@ class DobotController:
         self._lock = threading.Lock()
         self._closing = False
         self._reconnecting = False
+        # Dipanggil (tanpa argumen) setelah loop reconnect tersambung lagi.
+        self.on_reconnected = None
+        # False kalau robot membalas EnableRobot() dengan ErrorID selain 0.
+        self.last_enable_ok = True
 
     def _open_socket(self):
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -60,6 +64,29 @@ class DobotController:
             print(f"  [ROBOT ERROR] {e}")
             self.connected = False
             return False
+
+    def reopen(self):
+        """Tutup socket dashboard (kalau ada) lalu buka yang baru, untuk socket
+        yang tersambung tapi macet. True kalau socket baru terbuka. Gagal di sini
+        tidak menyalakan loop reconnect; pemanggil yang memutuskan."""
+        with self._lock:
+            if self.dashboard:
+                try:
+                    self.dashboard.close()
+                except OSError:
+                    pass
+            self.dashboard = None
+            self.connected = False
+            self.enabled   = False
+            try:
+                sock = self._open_socket()
+            except OSError as e:
+                print(f"  [ROBOT ERROR] {e}")
+                return False
+            self.dashboard = sock
+            self.connected = True
+        print(f"  [ROBOT] Dashboard dibuka ulang → {self.ip}:{self.dashboard_port}")
+        return True
 
     def _send_dashboard(self, cmd):
         with self._lock:
@@ -120,15 +147,22 @@ class DobotController:
     def _reconnect_loop(self):
         """Sambung ulang sampai berhasil. Perintah gerak yang terputus TIDAK
         dikirim ulang: robot dihentikan dan dimatikan dulu, sesi berikutnya
-        menyalakannya lagi lewat initialize()."""
+        menyalakannya lagi lewat initialize(). Setelah tersambung, on_reconnected
+        dipanggil (runtime menjalankan self-test dari situ)."""
+        reconnected = False
         try:
             while not self._closing:
                 time.sleep(RECONNECT_INTERVAL)
+                if self.connected:
+                    return              # sudah dibuka lewat reopen()
                 try:
                     sock = self._open_socket()
                 except OSError:
                     continue
                 with self._lock:
+                    if self.connected:  # reopen() menang duluan
+                        sock.close()
+                        return
                     self.dashboard = sock
                 self._send_dashboard("Stop()")
                 self._send_dashboard("DisableRobot()")
@@ -137,9 +171,12 @@ class DobotController:
                         self.enabled   = False
                         self.connected = True
                         print("  [ROBOT] ✓ Tersambung lagi — robot standby")
-                        return
+                        reconnected = True
+                        break
         finally:
             self._reconnecting = False
+        if reconnected and self.on_reconnected:
+            self.on_reconnected()
 
     @staticmethod
     def _reply_ok(resp):
@@ -203,8 +240,11 @@ class DobotController:
         self._send_dashboard("ClearError()")
         if should_abort and should_abort():
             return False
-        if self._send_dashboard("EnableRobot()") is None:
+        resp = self._send_dashboard("EnableRobot()")
+        if resp is None:
+            self.last_enable_ok = False
             return False
+        self.last_enable_ok = self._reply_ok(resp)
         # Tunggu servo ENABLE secara event-driven (bukan sleep). RobotMode()
         # bisa flaky, jadi tetap lanjut walau belum terkonfirmasi — hasilnya
         # disimpan untuk di-log.

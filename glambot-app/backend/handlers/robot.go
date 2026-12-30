@@ -329,6 +329,36 @@ func TriggerPreset(w http.ResponseWriter, r *http.Request) {
 	}))
 }
 
+// GET /api/robot/selftest — publik, untuk health booth. Detail teknis (alasan
+// gagal) hanya untuk admin, jadi di sini cukup siap/tidak.
+func GetRobotReadiness(w http.ResponseWriter, r *http.Request) {
+	s := services.FetchRobotSelfTest()
+	respondJSON(w, http.StatusOK, models.SuccessResponse(map[string]interface{}{
+		"ready":  s.Ready(),
+		"status": s.Status,
+	}))
+}
+
+// GET /api/admin/robot/selftest — status self-test lengkap.
+func AdminGetRobotSelfTest(w http.ResponseWriter, r *http.Request) {
+	respondJSON(w, http.StatusOK, services.FetchRobotSelfTest())
+}
+
+// POST /api/admin/robot/selftest — "Hubungkan ulang robot": buka koneksi baru
+// lalu self-test (connect → enable → initial position → disable).
+func AdminTriggerRobotSelfTest(w http.ResponseWriter, r *http.Request) {
+	s, err := services.TriggerRobotSelfTest()
+	var busy services.ErrRobotSelfTestBusy
+	switch {
+	case errors.As(err, &busy):
+		respondError(w, http.StatusConflict, busy.Message)
+	case err != nil:
+		respondError(w, http.StatusServiceUnavailable, "Gagal menghubungkan ulang robot: "+err.Error())
+	default:
+		respondJSON(w, http.StatusAccepted, s)
+	}
+}
+
 // GET /api/robot/config
 // Cek konfigurasi robot saat ini (URL dan status enabled)
 func GetRobotConfig(w http.ResponseWriter, r *http.Request) {

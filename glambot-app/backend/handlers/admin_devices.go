@@ -41,11 +41,12 @@ type printerStatusDTO struct {
 }
 
 type robotStatusDTO struct {
-	ID             string `json:"id"`
-	Status         string `json:"status"`
-	LastActive     string `json:"lastActive"`
-	ActiveDuration string `json:"activeDuration"`
-	IsOnline       bool   `json:"isOnline"`
+	ID             string                 `json:"id"`
+	Status         string                 `json:"status"`
+	LastActive     string                 `json:"lastActive"`
+	ActiveDuration string                 `json:"activeDuration"`
+	IsOnline       bool                   `json:"isOnline"`
+	SelfTest       services.RobotSelfTest `json:"selfTest"`
 }
 
 type devicesResponse struct {
@@ -181,9 +182,17 @@ func probePrinter() printerStatusDTO {
 	return dto
 }
 
+// probeRobot: Online hanya kalau self-test robot lolos (lengan tersambung dan
+// sudah sampai initial position), bukan sekadar layanan Python bisa dihubungi.
 func probeRobot() robotStatusDTO {
 	res := services.PingRobot()
-	online := res.Configured && res.Reachable
+	selfTest := services.RobotSelfTest{Status: services.RobotSelfTestFailed, Reason: "Robot belum dikonfigurasi (ROBOT_API_URL)"}
+	if res.Configured && res.Reachable {
+		selfTest = services.FetchRobotSelfTest()
+	} else if res.Configured {
+		selfTest.Reason = "Layanan robot tidak terjangkau"
+	}
+	online := selfTest.Ready()
 	lastActive, activeDur := trackDevice("robot", online, time.Now())
 
 	dto := robotStatusDTO{
@@ -191,7 +200,8 @@ func probeRobot() robotStatusDTO {
 		Status:         "Not configured",
 		LastActive:     lastActive,
 		ActiveDuration: activeDur,
-		IsOnline:       false,
+		IsOnline:       online,
+		SelfTest:       selfTest,
 	}
 	if !res.Configured {
 		return dto
@@ -199,11 +209,15 @@ func probeRobot() robotStatusDTO {
 	if host := robotHost(res.URL); host != "" {
 		dto.ID = host
 	}
-	if res.Reachable {
-		dto.Status = "Active"
-		dto.IsOnline = true
-	} else {
+	switch {
+	case !res.Reachable:
 		dto.Status = "Offline"
+	case online:
+		dto.Status = "Active"
+	case selfTest.Status == services.RobotSelfTestTesting:
+		dto.Status = "Testing"
+	default:
+		dto.Status = "Failed"
 	}
 	return dto
 }

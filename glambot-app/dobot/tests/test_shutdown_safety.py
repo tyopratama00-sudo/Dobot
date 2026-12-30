@@ -13,7 +13,7 @@ from app.core.runtime import Runtime
 from app.robot import controller as controller_module
 from app.robot.park import park
 from app.web import create_app
-from tests.test_robot_safety import FakeDobot, make_config, wait_for
+from tests.test_robot_safety import FakeDobot, boot, make_config, wait_for
 
 
 class BoothWatchdogTest(unittest.TestCase):
@@ -27,7 +27,7 @@ class BoothWatchdogTest(unittest.TestCase):
         cfg.booth_watchdog_sec = 0.3
         self.rt = Runtime(cfg)
         self.rt._watchdog_poll = 0.05
-        self.rt.init_hardware()
+        boot(self.rt, self.fake)
         self.client = create_app(self.rt).test_client()
 
     def tearDown(self):
@@ -118,7 +118,7 @@ class TerminalCloseTest(unittest.TestCase):
         self.fake = FakeDobot()
         self.cfg = make_config(self.fake.port)
         self.rt = Runtime(self.cfg)
-        self.rt.init_hardware()
+        boot(self.rt, self.fake)
         self.client = create_app(self.rt).test_client()
 
     def tearDown(self):

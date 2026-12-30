@@ -146,13 +146,22 @@ def wait_for(predicate, timeout=5.0):
     return False
 
 
+def boot(rt, fake):
+    """init_hardware lalu tunggu self-test saat start lolos. Perintah self-test
+    dihapus dari catatan robot tiruan supaya tes menghitung dari nol."""
+    rt.init_hardware()
+    if not wait_for(lambda: rt.selftest_status()["status"] == "passed"):
+        raise AssertionError(f"self-test boot tidak lolos: {rt.selftest_status()}")
+    fake.commands.clear()
+
+
 class RobotSafetyTest(unittest.TestCase):
     def setUp(self):
         self._interval = controller_module.RECONNECT_INTERVAL
         controller_module.RECONNECT_INTERVAL = 0.05
         self.fake = FakeDobot()
         self.rt = Runtime(make_config(self.fake.port))
-        self.rt.init_hardware()
+        boot(self.rt, self.fake)
         # Balasan pertama = koneksi sudah tercatat, jadi drop_clients() pasti kena.
         self.assertEqual(self.rt.robot._robot_mode(), 4)
         self.client = create_app(self.rt).test_client()
@@ -169,12 +178,12 @@ class RobotSafetyTest(unittest.TestCase):
         return self.client.get("/robot/status").get_json()
 
     # ── Boot ──────────────────────────────────────────────────────
-    def test_boot_connects_without_enabling_or_moving(self):
+    def test_boot_selftest_leaves_robot_standby(self):
         self.assertTrue(self.rt.robot.connected)
         self.assertFalse(self.rt.robot.enabled)
-        self.assertEqual(self.fake.count("EnableRobot"), 0)
-        self.assertEqual(self.fake.count("JointMovJ"), 0)
+        self.assertEqual(self.rt.robot.current_preset, 1)
         self.assertTrue(self.status()["standby"])
+        self.assertEqual(self.fake.mode, 4)
 
     # ── Race enable / disable ─────────────────────────────────────
     def test_disable_during_enable_cancels_session(self):
@@ -415,6 +424,9 @@ class RobotSafetyTest(unittest.TestCase):
             self.fake.silent.clear()
             controller_module.REPLY_TIMEOUT = original
         self.assertTrue(wait_for(lambda: self.rt.robot.connected))
+        # Setelah tersambung lagi self-test jalan otomatis; balasannya harus tetap
+        # cocok dengan perintahnya sampai robot kembali standby.
+        self.assertTrue(wait_for(lambda: self.rt.selftest_status()["status"] == "passed"))
         self.assertEqual(self.rt.robot._robot_mode(), 4)
 
     def test_commands_refused_while_disconnected(self):

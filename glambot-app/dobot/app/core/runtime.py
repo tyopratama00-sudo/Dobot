@@ -36,6 +36,17 @@ MODE_ENABLING  = "enabling"
 MODE_ACTIVE    = "active"
 MODE_DISABLING = "disabling"
 MODE_STOPPING  = "stopping"
+MODE_SELFTEST  = "selftest"
+
+# Status self-test, dilaporkan lewat /robot/selftest.
+SELFTEST_IDLE    = "idle"
+SELFTEST_TESTING = "testing"
+SELFTEST_PASSED  = "passed"
+SELFTEST_FAILED  = "failed"
+
+# Kecepatan gerak self-test ke initial position (SpeedFactor/SpeedJ/AccJ, %).
+# Tetap rendah, terlepas dari setting admin: lengan bergerak tanpa diawasi.
+SELFTEST_SPEED = 20
 
 # Booth baru polling /detection sesudah hitung mundur Siap (bisa 30 detik lebih
 # sejak robot dinyalakan). Sebelum polling pertama, watchdog memakai batas ini.
@@ -115,10 +126,23 @@ class Runtime:
         # mengembalikannya ke IDLE, sama seperti sesi yang belum mulai.
         self.session_stopped = False
 
+        # ── Self-test: connect → enable → initial position → disable ──
+        self._selftest = {
+            "status": SELFTEST_IDLE, "reason": None, "warning": None,
+            "startedAt": None, "finishedAt": None,
+        }
+        # Reconnect saat sesi jalan: self-test menyusul setelah sesi selesai.
+        self._selftest_pending = False
+        self.robot.on_reconnected = self._on_robot_reconnected
+
         # ── Watchdog booth: Chrome ditutup di tengah sesi → robot pulang ──
         self._active_since  = None   # monotonic saat robot jadi aktif (homing selesai)
         self._booth_seen_at = None   # monotonic polling /detection terakhir
         self._watchdog_poll = 0.5
+        # Saat standby tidak ada perintah yang lewat, jadi koneksi putus tidak
+        # ketahuan. RobotMode() berkala membuatnya ketahuan (→ reconnect → self-test).
+        self._heartbeat_sec = 2.0
+        self._heartbeat_at  = 0.0
         threading.Thread(target=self._watchdog_loop, daemon=True, name="booth_watchdog").start()
 
     # ─────────────────────────────────────────────────────────────
@@ -143,6 +167,10 @@ class Runtime:
     def _watchdog_loop(self):
         while self.running:
             time.sleep(self._watchdog_poll)
+            if self._selftest_pending and self._selftest_idle_ok():
+                self._selftest_pending = False
+                self.request_selftest(reopen=False)
+            self._heartbeat()
             if self.booth_gone():
                 print("  [WATCHDOG] Booth berhenti mengamati robot (Chrome ditutup?) "
                       "— robot pulang ke initial pose lalu servo off")
@@ -226,17 +254,129 @@ class Runtime:
                 return True
 
             self.robot.move_to_joints = fake_move
+            self._set_selftest(SELFTEST_PASSED, started=True, finished=True)
             return
 
-        # Service bisa start tanpa ada yang mengawasi, jadi di sini hanya connect.
-        # Gerak pertama baru terjadi saat /robot/enable.
+        # Self-test saat start: lengan bergerak sendiri ke initial position
+        # walau tidak ada yang mengawasi (diputuskan di
+        # .scratch/robot-selftest/spec.md), supaya masalah robot ketahuan
+        # sebelum pelanggan membayar. Gagal connect → loop reconnect, lalu
+        # self-test diulang otomatis setelah tersambung.
         print(f"\n  Connecting to Dobot Nova at {cfg.dobot_ip}...")
-        if not self.robot.connect():
-            print("  Robot offline — vision-only sambil mencoba sambung ulang")
-            self.robot.start_reconnect()
-            return
+        self.request_selftest(reopen=False)
 
-        print("  [ROBOT] ✓ Connected — standby, tunggu /robot/enable dari backend")
+    # ─────────────────────────────────────────────────────────────
+    #  Self-test
+    # ─────────────────────────────────────────────────────────────
+    def _set_selftest(self, status, reason=None, warning=None, started=False, finished=False):
+        now = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        s = self._selftest
+        s["status"], s["reason"], s["warning"] = status, reason, warning
+        if started:
+            s["startedAt"], s["finishedAt"] = now, None
+        if finished:
+            s["finishedAt"] = now
+
+    def selftest_status(self) -> dict:
+        """Status self-test yang mengikuti kondisi saat ini: lolos tapi koneksi
+        sudah putus dilaporkan gagal."""
+        s = dict(self._selftest)
+        if s["status"] == SELFTEST_PASSED and not self.dry_run and not self.robot.connected:
+            s["status"], s["reason"], s["warning"] = SELFTEST_FAILED, "Koneksi ke robot terputus", None
+        s["sessionActive"] = not self._selftest_idle_ok() and self.robot_mode != MODE_SELFTEST
+        return s
+
+    def _selftest_idle_ok(self) -> bool:
+        """Self-test hanya boleh jalan saat tidak ada sesi dan robot standby."""
+        return self.robot_mode == MODE_STANDBY and not self.session_active
+
+    def _heartbeat(self):
+        if self.dry_run or not self.robot.connected or not self._selftest_idle_ok():
+            return
+        now = time.monotonic()
+        if now - self._heartbeat_at < self._heartbeat_sec:
+            return
+        self._heartbeat_at = now
+        self.robot._robot_mode()
+
+    def _on_robot_reconnected(self):
+        body, status = self.request_selftest(reopen=False)
+        if status == 409:
+            print("  [SELFTEST] Ditunda — dijalankan setelah sesi/tes yang berjalan selesai")
+            self._selftest_pending = True
+
+    def request_selftest(self, reopen=True):
+        """Jalankan self-test di thread sendiri. reopen=True menutup socket lama
+        lalu membuka yang baru (tombol "Hubungkan ulang robot" di admin).
+        Mengembalikan (body JSON, status HTTP)."""
+        if self.dry_run:
+            self._set_selftest(SELFTEST_PASSED, started=True, finished=True)
+            return self.selftest_status(), 200
+
+        with self._mode_lock:
+            if self.robot_mode == MODE_SELFTEST:
+                return {"error": "Self-test sedang berjalan"}, 409
+            if not self._selftest_idle_ok():
+                return {"error": "Sesi sedang berjalan, coba lagi setelah sesi selesai"}, 409
+            self.robot_mode      = MODE_SELFTEST
+            self.robot_error     = None
+            self._stop_requested = False
+            self._mode_cancel.clear()
+            self._set_selftest(SELFTEST_TESTING, started=True)
+            self._mode_worker = threading.Thread(
+                target=self._selftest_worker, args=(reopen,), daemon=True, name="robot_selftest")
+            self._mode_worker.start()
+        return self.selftest_status(), 202
+
+    def _selftest_worker(self, reopen):
+        robot   = self.robot
+        cfg     = self.config
+        aborted = lambda: self._mode_cancel.is_set() or self._stop_requested
+        reason  = None
+        warning = None
+        try:
+            print("  [SELFTEST] Mulai: connect → enable → initial position → disable")
+            opened = robot.reopen() if reopen else (robot.connected or robot.connect())
+            if not opened:
+                reason = f"Tidak bisa terhubung ke robot di {cfg.dobot_ip}:{cfg.dobot_dashboard_port}"
+                robot.start_reconnect()
+            elif not robot.initialize(should_abort=aborted) or not robot.last_enable_ok:
+                reason = "Robot gagal diaktifkan (EnableRobot)"
+            else:
+                if not robot.enable_confirmed:
+                    warning = "Status ENABLE tidak terkonfirmasi oleh robot"
+                robot.set_speed(SELFTEST_SPEED, SELFTEST_SPEED, SELFTEST_SPEED)
+                with self._mode_lock:
+                    moved = not aborted() and robot.move_to_initial_pose(self.presets)
+                if aborted():
+                    reason = "Self-test dihentikan"
+                elif not moved:
+                    reason = "Robot menolak gerak ke initial position"
+                elif not robot.wait_until_idle(timeout=self.move_timeout, should_abort=aborted):
+                    reason = ("Self-test dihentikan" if aborted() else
+                              f"Robot tidak sampai di initial position dalam {self.move_timeout:.0f} detik")
+                else:
+                    robot.sync_current_preset(self.presets)
+        except Exception as e:
+            reason = f"Self-test error: {e}"
+
+        if robot.connected:
+            robot.set_speed(cfg.robot_speed_factor, cfg.robot_joint_speed, cfg.robot_joint_acc)
+            if not robot.disable() and reason is None:
+                reason = "Robot gagal dimatikan setelah tes (DisableRobot)"
+        elif reason is None:
+            reason = "Koneksi ke robot terputus saat self-test"
+
+        with self._mode_lock:
+            self.robot_mode   = MODE_STANDBY
+            self._mode_worker = None
+            if reason:
+                self._set_selftest(SELFTEST_FAILED, reason=reason, finished=True)
+                print(f"  [SELFTEST] ✗ Gagal: {reason}")
+            else:
+                self._set_selftest(SELFTEST_PASSED, warning=warning, finished=True)
+                print("  [SELFTEST] ✓ Lolos — robot di initial position, standby"
+                      + (f" ({warning})" if warning else ""))
 
     # ─────────────────────────────────────────────────────────────
     #  Backend callback — fire-and-forget di thread terpisah
@@ -297,6 +437,9 @@ class Runtime:
             print("  [SESSION] ✓ Started (dry-run)")
             return {"status": "enabled", "message": "Dry-run session active"}, 200
 
+        if self.robot_mode == MODE_SELFTEST:
+            # Socket bisa sedang dibuka ulang, jadi cek ini sebelum `connected`.
+            return {"error": "robot sedang self-test, coba lagi"}, 409
         if not self.robot.connected:
             self.session_stopped = True
             return {"error": "not connected"}, 503
@@ -304,6 +447,8 @@ class Runtime:
         with self._mode_lock:
             if self.robot_mode == MODE_ENABLING:
                 return {"status": "enabling", "message": "Robot sedang diaktifkan"}, 200
+            if self.robot_mode == MODE_SELFTEST:
+                return {"error": "robot sedang self-test, coba lagi"}, 409
             if self.robot_mode in (MODE_DISABLING, MODE_STOPPING):
                 # Booth mencoba lagi sebentar lagi.
                 return {"error": "robot sedang dimatikan, coba lagi"}, 409
@@ -393,6 +538,10 @@ class Runtime:
                 return {"status": "disabling", "message": "Enable dibatalkan, robot dimatikan"}, 200
             if self.robot_mode in (MODE_DISABLING, MODE_STOPPING):
                 return {"status": "disabling", "message": "Robot sedang dimatikan"}, 200
+            if self.robot_mode == MODE_SELFTEST:
+                # Self-test sendiri yang mematikan robot di akhir tes.
+                self.session_active = False
+                return {"status": "disabling", "message": "Self-test berjalan, robot dimatikan setelah tes"}, 200
             if not self.robot.enabled:
                 self.robot_mode  = MODE_STANDBY
                 self.robot_error = None

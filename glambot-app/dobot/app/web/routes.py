@@ -257,6 +257,14 @@ def create_app(runtime):
             **runtime.mode_status(),
         })
 
+    @app.route("/robot/selftest", methods=["GET", "POST"])
+    def api_robot_selftest():
+        # POST = "Hubungkan ulang robot": buka socket baru lalu self-test.
+        if request.method == "POST":
+            body, status = runtime.request_selftest(reopen=True)
+            return jsonify(body), status
+        return jsonify(runtime.selftest_status())
+
     @app.route("/robot/live")
     def api_robot_live():
         if not runtime.robot or not runtime.robot.connected:

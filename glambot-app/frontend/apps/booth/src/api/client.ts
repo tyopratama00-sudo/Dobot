@@ -415,7 +415,20 @@ class Api {
       /* down */
     }
     const server = { status: ok ? 'ok' : 'down', critical: true, message: ok ? 'Backend glambot aktif' : 'Backend glambot tidak terjangkau' };
-    return { ok, acceptingSessions: ok, checkedAt: new Date().toISOString(), components: { server } } as Pick<HealthReport, 'ok' | 'acceptingSessions' | 'checkedAt'> & {
+    // Robot ready = its self-test passed (connect → enable → initial position → disable).
+    // While it is testing or failed the booth shows maintenance; admin sees the reason.
+    let robotStatus = 'down';
+    if (ok) {
+      try {
+        const r = await go<{ ready: boolean; status: string }>('GET', '/api/robot/selftest', undefined, undefined, 6000);
+        robotStatus = r.ready === true ? 'ok' : r.status || 'failed';
+      } catch {
+        /* unknown → not ready */
+      }
+    }
+    const robotOk = robotStatus === 'ok';
+    const robot = { status: robotStatus, critical: true, message: robotOk ? 'Robot siap' : 'Robot belum siap' };
+    return { ok, acceptingSessions: ok && robotOk, checkedAt: new Date().toISOString(), components: { server, robot } } as Pick<HealthReport, 'ok' | 'acceptingSessions' | 'checkedAt'> & {
       components: Record<string, { status: string; critical: boolean; message: string }>;
     };
   }

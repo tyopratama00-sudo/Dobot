@@ -124,6 +124,9 @@ func Setup(storagePath string) http.Handler {
 
 			// Cek konfigurasi robot saat ini
 			r.Get("/config", handlers.GetRobotConfig)
+
+			// Self-test robot lolos? Booth masuk maintenance kalau tidak.
+			r.Get("/selftest", handlers.GetRobotReadiness)
 		})
 
 		// ── Admin ───────────────────────────────────────────────────────────
@@ -140,6 +143,10 @@ func Setup(storagePath string) http.Handler {
 
 				// Devices (tes koneksi nyata kamera/printer/robot)
 				r.Get("/devices", handlers.AdminGetDevices)
+
+				// Self-test robot: status lengkap + "Hubungkan ulang robot".
+				r.Get("/robot/selftest", handlers.AdminGetRobotSelfTest)
+				r.Post("/robot/selftest", handlers.AdminTriggerRobotSelfTest)
 
 				// Settings — timer halaman user (instruction/photo-editor/
 				// get-photos/done). GET baca, PATCH ubah.
