@@ -85,6 +85,8 @@ Konfigurasi dijelaskan oleh komentar di [`backend/.env.example`](backend/.env.ex
 .\start.ps1          # atau double-click start.bat
 ```
 
+Untuk shortcut "Glambot Booth" di Desktop (sekali per mesin, dijalankan ulang kalau clone pindah folder): `powershell -ExecutionPolicy Bypass -File tools\install-shortcut.ps1`.
+
 `start.ps1` berjalan dalam urutan ini:
 
 1. Menyalakan hook git untuk clone ini, lalu menarik update dari `origin/main`. Langkah ini selalu fail-soft: kalau offline, ada perubahan lokal, atau merge bentrok, skrip hanya memberi peringatan lalu jalan dengan kode lokal.
