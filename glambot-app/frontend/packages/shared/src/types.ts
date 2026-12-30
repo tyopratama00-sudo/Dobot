@@ -73,6 +73,8 @@ export interface RegistrationDTO {
   whatsapp?: string;
 }
 
+export type BoothOrientation = 'landscape' | 'portrait';
+
 export interface BoothConfig {
   pricing: Settings['pricing'];
   session: Settings['session'];
@@ -98,6 +100,8 @@ export interface BoothConfig {
   registrationScreen?: boolean;
   /** Keyboard di Layar. Off: the booth has a hardware keyboard and hides the on-screen one. Missing = on. */
   onScreenKeyboard?: boolean;
+  /** Tampilan layar booth: portrait lays the stage out for an upright monitor. Missing = landscape. */
+  orientation?: BoothOrientation;
   environment: string;
 }
 

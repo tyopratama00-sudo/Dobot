@@ -2217,3 +2217,31 @@ img {
   gap: 20px;
   margin-top: 12px;
 }
+
+/*
+ * Tampilan Layar: potrait (admin). The stage is 1080×1920 (App.tsx, #st[data-orient]); screens whose
+ * landscape layout puts two columns side by side stack them here instead.
+ */
+/* Capture: camera on top across the full width, robot dock + pose + countdown in one row below. */
+#st[data-orient='portrait'] .studio-main { flex-direction: column; }
+#st[data-orient='portrait'] .studio-side { width: auto; flex-direction: row; align-items: center; }
+#st[data-orient='portrait'] .studio-dock { width: 236px; flex: none; }
+#st[data-orient='portrait'] .studio-side > .studio-pose { flex: 1; min-width: 0; }
+#st[data-orient='portrait'] .studio-side > .studio-note { flex: 1; text-align: left; }
+#st[data-orient='portrait'] .studio-done { margin-top: 0; width: auto; padding: 0 40px; }
+/* Pick: photos above, the frame being filled below. */
+#st[data-orient='portrait'] .pick-row { flex-direction: column; gap: 32px; }
+#st[data-orient='portrait'] .pick-side { width: 100% !important; height: 44%; }
+/* Final preview and QR: frame above, card / QR column below. */
+#st[data-orient='portrait'] .out-row { flex-direction: column; gap: 48px !important; }
+#st[data-orient='portrait'] .out-row > :last-child { flex: none !important; }
+/* Edit: frame above, controls across the width below. */
+#st[data-orient='portrait'] .edit-layout { flex-direction: column; gap: 40px !important; }
+#st[data-orient='portrait'] .edit-controls { width: 100%; max-width: 900px; }
+/* Registrasi: room under Kembali for the title; fields two by two. */
+#st[data-orient='portrait'] .reg-screen { padding-top: 140px; }
+#st[data-orient='portrait'] .reg-fields { grid-template-columns: 1fr 1fr; }
+/* Welcome: title on top, the big robot below it (landscape puts it at left: 1250px, off an upright stage). */
+#st[data-orient='portrait'] .booth-welcome { justify-content: flex-start !important; padding-top: 260px; padding-left: 110px !important; }
+#st[data-orient='portrait'] .booth-welcome .wel-art,
+#st[data-orient='portrait'] .wel-bot { left: 230px; top: 1000px; }

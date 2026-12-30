@@ -156,6 +156,8 @@ interface AppConfig {
   registrationEnabled?: boolean;
   /** Keyboard di Layar; missing (older backend) = on. */
   onScreenKeyboard?: boolean;
+  /** Tampilan layar; missing (older backend) = landscape. */
+  displayOrientation?: string;
   timeouts?: Partial<BoothConfig['timeouts']>;
   session?: { readySeconds?: number; retakeLimit?: number; maxQuantity?: number };
   display?: { brandLabel?: string; welcomeChip?: string };
@@ -397,6 +399,7 @@ class Api {
       freeDigitalOnly: appConfig.freeDigitalOnly === true,
       registrationScreen: this.registrationScreen,
       onScreenKeyboard: appConfig.onScreenKeyboard !== false,
+      orientation: appConfig.displayOrientation === 'portrait' ? 'portrait' : 'landscape',
       environment: 'production',
     };
   }

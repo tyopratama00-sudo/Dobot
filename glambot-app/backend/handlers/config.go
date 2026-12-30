@@ -31,6 +31,13 @@ const (
 	keyOnScreenKeyboard = "on_screen_keyboard"
 	// Kamera foto: "digicam" (Canon lewat digiCamControl, default) atau "webcam".
 	keyCameraSource = "camera_source"
+	// Tampilan layar booth: "landscape" (default) atau "portrait" (monitor berdiri).
+	keyDisplayOrientation = "display_orientation"
+)
+
+const (
+	orientationLandscape = "landscape"
+	orientationPortrait  = "portrait"
 )
 
 type timerField struct {
@@ -86,13 +93,14 @@ type timerConfig struct {
 	RegistrationEnabled bool   `json:"registrationEnabled"`
 	OnScreenKeyboard    bool   `json:"onScreenKeyboard"`
 	CameraSource        string `json:"cameraSource"`
+	DisplayOrientation  string `json:"displayOrientation"`
 }
 
 // loadTimerConfig membaca timer dari app_settings, mengisi default untuk key
 // yang belum ada / nilainya tidak valid.
 func loadTimerConfig() (timerConfig, error) {
-	cfg := timerConfig{Timeouts: map[string]int{}, Session: map[string]int{}, Display: map[string]string{}, VoucherChipEnabled: true, VoucherChipCode: defaultChipCode, OnScreenKeyboard: true, CameraSource: services.CameraDigicam}
-	keys := []string{keyVoucherChip, keyVoucherChipCode, keyFreeModeBackup, keyFreeDigitalOnly, keyRegistrationEnabled, keyOnScreenKeyboard, keyCameraSource}
+	cfg := timerConfig{Timeouts: map[string]int{}, Session: map[string]int{}, Display: map[string]string{}, VoucherChipEnabled: true, VoucherChipCode: defaultChipCode, OnScreenKeyboard: true, CameraSource: services.CameraDigicam, DisplayOrientation: orientationLandscape}
+	keys := []string{keyVoucherChip, keyVoucherChipCode, keyFreeModeBackup, keyFreeDigitalOnly, keyRegistrationEnabled, keyOnScreenKeyboard, keyCameraSource, keyDisplayOrientation}
 	for _, f := range timerFields {
 		cfg.Timeouts[f.JSON] = f.Def
 		keys = append(keys, f.Key)
@@ -122,6 +130,9 @@ func loadTimerConfig() (timerConfig, error) {
 	cfg.OnScreenKeyboard = values[keyOnScreenKeyboard] != "0"
 	if values[keyCameraSource] == services.CameraWebcam {
 		cfg.CameraSource = services.CameraWebcam
+	}
+	if values[keyDisplayOrientation] == orientationPortrait {
+		cfg.DisplayOrientation = orientationPortrait
 	}
 	for _, f := range timerFields {
 		if n, err := strconv.Atoi(values[f.Key]); err == nil && n >= f.Min && n <= f.Max {
@@ -272,12 +283,13 @@ func AdminUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		RegistrationEnabled *bool             `json:"registrationEnabled"`
 		OnScreenKeyboard    *bool             `json:"onScreenKeyboard"`
 		CameraSource        *string           `json:"cameraSource"`
+		DisplayOrientation  *string           `json:"displayOrientation"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		respondError(w, http.StatusBadRequest, "Body tidak valid")
 		return
 	}
-	if len(body.Timeouts) == 0 && len(body.Session) == 0 && len(body.Display) == 0 && body.VoucherChipEnabled == nil && body.VoucherChipCode == nil && body.FreeDigitalOnly == nil && body.RegistrationEnabled == nil && body.OnScreenKeyboard == nil && body.CameraSource == nil {
+	if len(body.Timeouts) == 0 && len(body.Session) == 0 && len(body.Display) == 0 && body.VoucherChipEnabled == nil && body.VoucherChipCode == nil && body.FreeDigitalOnly == nil && body.RegistrationEnabled == nil && body.OnScreenKeyboard == nil && body.CameraSource == nil && body.DisplayOrientation == nil {
 		respondError(w, http.StatusBadRequest, "Tidak ada perubahan")
 		return
 	}
@@ -348,6 +360,13 @@ func AdminUpdateSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		strUpdates[keyCameraSource] = *body.CameraSource
+	}
+	if body.DisplayOrientation != nil {
+		if *body.DisplayOrientation != orientationLandscape && *body.DisplayOrientation != orientationPortrait {
+			respondError(w, http.StatusBadRequest, "Tampilan harus landscape atau portrait")
+			return
+		}
+		strUpdates[keyDisplayOrientation] = *body.DisplayOrientation
 	}
 	if err := upsertAppSettings(strUpdates); err != nil {
 		respondInternal(w, "update app_settings", err)

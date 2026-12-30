@@ -70,6 +70,7 @@ export function Settings() {
       <RegistrationSection />
       <KeyboardSection />
       <CameraSection />
+      <OrientationSection />
       <Section
         title="Robot"
         hint="Langsung dikirim ke service dobot (tanpa restart). Turunkan kecepatan kalau gerak robot terlalu kasar."
@@ -250,6 +251,46 @@ function CameraSection() {
         <label key={c.id} className="f" style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
           <input type="radio" name="camera" checked={current === c.id} disabled={!settings || saving} onChange={() => void choose(c.id)} />
           {c.label}
+        </label>
+      ))}
+    </div>
+  );
+}
+
+const ORIENTATIONS = [
+  { id: 'landscape', label: 'Landscape (monitor mendatar, 1920×1080)' },
+  { id: 'portrait', label: 'Potrait (monitor berdiri, 1080×1920)' },
+] as const;
+
+function OrientationSection() {
+  const [settings, reload, err] = usePoll<{ displayOrientation?: string }>(() => get('/api/admin/settings'));
+  const [saving, setSaving] = useState(false);
+  const current = settings?.displayOrientation === 'portrait' ? 'portrait' : 'landscape';
+
+  const choose = async (displayOrientation: string) => {
+    setSaving(true);
+    try {
+      await patch('/api/admin/settings', { displayOrientation });
+      toast(displayOrientation === 'portrait' ? 'Tampilan layar: Potrait' : 'Tampilan layar: Landscape');
+      await reload();
+    } catch (e) {
+      toast((e as Error).message, true);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="card">
+      <h2>Tampilan Layar</h2>
+      <p className="mu small">
+        Orientasi layar booth. Berlaku saat booth dimuat ulang atau setelah sesi yang sedang berjalan selesai. Foto dan frame hasil tidak berubah.
+      </p>
+      {err ? <div className="chip err">{err}</div> : null}
+      {ORIENTATIONS.map((o) => (
+        <label key={o.id} className="f" style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+          <input type="radio" name="orientation" checked={current === o.id} disabled={!settings || saving} onChange={() => void choose(o.id)} />
+          {o.label}
         </label>
       ))}
     </div>

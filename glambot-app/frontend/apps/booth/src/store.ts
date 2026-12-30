@@ -6,6 +6,7 @@ import {
   DEFAULT_TEMPLATE_ID,
   findTemplate,
   type BoothConfig,
+  type BoothOrientation,
   type EditParams,
   type PhotoDTO,
   type PhotoTemplate,
@@ -29,6 +30,8 @@ export interface BoothState {
   previewRows: { id: string; tab: string; script: string; tone: string; screenSeconds: number; uploaded: boolean; hasDefault: boolean }[];
   bootError: string | null;
   config: BoothConfig | null;
+  /** Tampilan layar on screen now: the admin's choice, held while a customer's session runs (App). */
+  orientation: BoothOrientation;
   health: HealthState | null;
   online: boolean;
 
@@ -66,6 +69,7 @@ export const useBooth = create<BoothState>(() => ({
   previewRows: [],
   bootError: null,
   config: null,
+  orientation: 'landscape',
   health: null,
   online: true,
   session: null,

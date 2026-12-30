@@ -18,7 +18,8 @@ import { Robot } from './components/basics';
 import { hush, voice, voiceOnScreen } from './voice';
 import { api } from './api/client';
 import { timeoutWarningText } from './timeout-notification';
-import { STAGE_H, STAGE_W } from './stage';
+import { stageSize } from './stage';
+import type { BoothOrientation } from '@photobooth/shared';
 
 /** Welcome attract voice repeat, start to start (clip is ~12.5s). */
 const WELCOME_IDLE_MS = 60_000;
@@ -86,15 +87,30 @@ function useScreenVoice(screen: BoothScreen | 'maintenance') {
   }, [idle, screen]);
 }
 
-/** prototype fit2(): scale the 1920×1080 stage to the viewport (letterboxed). */
-function useStageScale() {
-  const calc = () => Math.min(window.innerWidth / STAGE_W, window.innerHeight / STAGE_H);
+/**
+ * Admin's Tampilan Layar. A customer's session keeps the layout it started with: a switch made
+ * meanwhile applies once the booth is back at Welcome with no session.
+ */
+function useOrientation(): BoothOrientation {
+  const wanted = useBooth((s) => s.config?.orientation ?? 'landscape');
+  const idle = useBooth((s) => !s.session && !s.entering);
+  const shown = useBooth((s) => s.orientation);
+  useEffect(() => {
+    if (idle && shown !== wanted) set({ orientation: wanted });
+  }, [wanted, idle, shown]);
+  return shown;
+}
+
+/** prototype fit2(): scale the stage (1920×1080, or 1080×1920 in portrait) to the viewport (letterboxed). */
+function useStageScale(w: number, h: number) {
+  const calc = () => Math.min(window.innerWidth / w, window.innerHeight / h);
   const [k, setK] = useState(calc);
   useEffect(() => {
     const on = () => setK(calc());
+    on();
     window.addEventListener('resize', on);
     return () => window.removeEventListener('resize', on);
-  }, []);
+  }, [w, h]);
   return k;
 }
 
@@ -227,7 +243,9 @@ function Timer() {
 }
 
 export function App() {
-  const k = useStageScale();
+  const orientation = useOrientation();
+  const { w: stageW, h: stageH } = stageSize(orientation);
+  const k = useStageScale(stageW, stageH);
   const booted = useBooth((s) => s.booted);
   const bootError = useBooth((s) => s.bootError);
   const screen = useBooth((s) => currentScreen(s));
@@ -252,7 +270,7 @@ export function App() {
   const View = screen === 'pay' && free && !screenPreview ? PayFree : SCREENS[screen];
   return (
     <>
-      <div id="st" style={{ transform: `translate(${-960 * k}px,${-540 * k}px) scale(${k})`, left: '50%', top: '50%' }}>
+      <div id="st" data-orient={orientation} style={{ width: stageW, height: stageH, transform: `translate(${(-stageW / 2) * k}px,${(-stageH / 2) * k}px) scale(${k})`, left: '50%', top: '50%' }}>
         <div id="ct" style={{ position: 'absolute', inset: 0 }} data-screen={booted ? (maintenance ? 'maintenance' : screen) : 'boot'}>
           {screenPreview ? (
             <PreviewOverlay onClose={() => { history.replaceState(null, '', location.pathname); location.reload(); }} />

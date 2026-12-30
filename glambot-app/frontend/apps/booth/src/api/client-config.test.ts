@@ -61,3 +61,19 @@ test('Keyboard di Layar follows admin and stays on for a backend that does not k
   backend({ freeUntilPackageRead: 0 });
   expect((await api.config()).onScreenKeyboard).toBe(true);
 });
+
+test('Tampilan layar follows admin and stays landscape for a backend that does not know it', async () => {
+  const withConfig = (cfg: object) =>
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url === '/api/package') return json(pkg(35000, 15000));
+      if (url === '/api/config') return json(cfg);
+      if (url === '/api/frames') return json([]);
+      return json({ test_payment_enabled: false });
+    }));
+  withConfig({ displayOrientation: 'portrait' });
+  expect((await api.config()).orientation).toBe('portrait');
+  withConfig({});
+  expect((await api.config()).orientation).toBe('landscape');
+  withConfig({ displayOrientation: 'diagonal' });
+  expect((await api.config()).orientation).toBe('landscape');
+});

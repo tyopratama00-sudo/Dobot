@@ -44,7 +44,7 @@ export function Edit() {
 
   const stageScale = () => {
     const st = document.getElementById('st');
-    return st ? st.getBoundingClientRect().width / STAGE_W : 1;
+    return st ? st.getBoundingClientRect().width / (st.offsetWidth || STAGE_W) : 1;
   };
 
   const snap = (i: number) => {

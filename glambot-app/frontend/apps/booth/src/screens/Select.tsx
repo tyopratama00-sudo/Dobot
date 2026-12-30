@@ -208,7 +208,7 @@ export function Pick() {
           <span className={`chip ${k == n ? 'y' : 'b'}`} data-testid="pick-count">✓ {k} / {n} foto</span>
         </p>
       </header>
-      <div className="row" style={{ gap: 56, minHeight: 0 }}>
+      <div className="row pick-row" style={{ gap: 56, minHeight: 0 }}>
         <div className="card" style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, padding: 24, borderRadius: 36 }} data-avoid>
           <div
             ref={grid}
@@ -226,7 +226,7 @@ export function Pick() {
               })}
           </div>
         </div>
-        <div ref={side} style={{ width: frameW || 520, flex: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: 0 }}>
+        <div ref={side} className="pick-side" style={{ width: frameW || 520, flex: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: 0 }}>
           {frameH > 0 && <Frame t={t} h={fitFrameH(t, frameH, 620)} mode={3} slots={slots} label={t.label || label} />}
         </div>
       </div>

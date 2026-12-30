@@ -299,11 +299,20 @@ class FloatingRobot {
     voice(`tap_${i + 1}`, this.screen === 'ready' || this.screen === 'session');
   };
 
-  /** client px → 1920×1080 stage px */
+  /** Stage size in stage px: 1920×1080 landscape, 1080×1920 portrait. */
+  private stageW(): number {
+    return this.stage?.offsetWidth || 1920;
+  }
+
+  private stageH(): number {
+    return this.stage?.offsetHeight || 1080;
+  }
+
+  /** client px → stage px */
   private toStage(ev: PointerEvent): [number, number] {
     if (!this.stage) return [ev.clientX, ev.clientY];
     const sr = this.stage.getBoundingClientRect();
-    const k = sr.width / 1920 || 1;
+    const k = sr.width / this.stageW() || 1;
     return [(ev.clientX - sr.left) / k, (ev.clientY - sr.top) / k];
   }
 
@@ -322,9 +331,9 @@ class FloatingRobot {
   private dock(): [number, number] {
     const F = this.F;
     const el = this.stage?.querySelector<HTMLElement>('[data-dock]');
-    if (!el || !this.stage) return [1920 - F.sz - 40, 160];
+    if (!el || !this.stage) return [this.stageW() - F.sz - 40, 160];
     const sr = this.stage.getBoundingClientRect();
-    const k = sr.width / 1920 || 1;
+    const k = sr.width / this.stageW() || 1;
     const r = el.getBoundingClientRect();
     return [(r.left - sr.left) / k + (r.width / k - F.sz) / 2, (r.top - sr.top) / k + (r.height / k - F.sz * 1.05) / 2];
   }
@@ -333,7 +342,7 @@ class FloatingRobot {
   private avoidRects(): { x: number; y: number; w: number; h: number }[] {
     if (!this.stage) return [];
     const sr = this.stage.getBoundingClientRect();
-    const k = sr.width / 1920 || 1;
+    const k = sr.width / this.stageW() || 1;
     const out: { x: number; y: number; w: number; h: number }[] = [];
     this.stage.querySelectorAll<HTMLElement>(`${INTERACTIVE},[data-avoid]`).forEach((el) => {
       if (this.rob?.contains(el)) return;
@@ -347,11 +356,11 @@ class FloatingRobot {
   private pickTarget(): [number, number] {
     const F = this.F;
     const avoid = this.avoidRects();
-    let best: [number, number] = [40 + Math.random() * (1920 - F.sz - 80), 90 + Math.random() * (1080 - F.sz - 150)];
+    let best: [number, number] = [40 + Math.random() * (this.stageW() - F.sz - 80), 90 + Math.random() * (this.stageH() - F.sz - 150)];
     let bestScore = Infinity;
     for (let i = 0; i < 28; i++) {
-      const x = 40 + Math.random() * (1920 - F.sz - 80);
-      const y = 90 + Math.random() * (1080 - F.sz - 150);
+      const x = 40 + Math.random() * (this.stageW() - F.sz - 80);
+      const y = 90 + Math.random() * (this.stageH() - F.sz - 150);
       let s = 0;
       for (const r of avoid) {
         const ox = Math.max(0, Math.min(x + F.sz, r.x + r.w) - Math.max(x, r.x));
@@ -381,8 +390,8 @@ class FloatingRobot {
       const f = Math.exp(-1.6 * dt);
       F.vx *= f;
       F.vy *= f;
-      [F.x, F.vx] = bounce(F.x + F.vx * dt, F.vx, 1920 - F.sz);
-      [F.y, F.vy] = bounce(F.y + F.vy * dt, F.vy, 1080 - F.sz * 1.05);
+      [F.x, F.vx] = bounce(F.x + F.vx * dt, F.vx, this.stageW() - F.sz);
+      [F.y, F.vy] = bounce(F.y + F.vy * dt, F.vy, this.stageH() - F.sz * 1.05);
       if (Math.hypot(F.vx, F.vy) < 30) {
         F.fling = 0;
         F.vx = F.vy = 0;
