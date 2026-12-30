@@ -385,8 +385,8 @@ class Api {
       pricing: { ...d.pricing, firstPrint: this.pkg.price + this.pkg.print_unit_price, additionalPrint: this.pkg.print_unit_price, maxQuantity: s.maxQuantity ?? d.pricing.maxQuantity },
       session: { ...d.session, shotsPerAngle: 1, ...this.plan },
       timeouts: { ...d.timeouts, ...appConfig.timeouts },
-      // Go returns the Canon live view already mirrored.
-      camera: { ...camera, mirrorPreview: false, liveViewUrl: '/api/robot/liveview' },
+      // Go sends live view frames unmirrored; the booth mirrors only the preview (CSS), photos stay natural.
+      camera: { ...camera, mirrorPreview: true, liveViewUrl: '/api/robot/liveview' },
       templates: this.templates,
       angles: DEFAULT_ANGLES.map((a) => ({ id: a.id, name: a.name })),
       branding: { label: appConfig.display?.brandLabel || d.branding.label, welcomeChip: appConfig.display?.welcomeChip || d.branding.welcomeChip },
